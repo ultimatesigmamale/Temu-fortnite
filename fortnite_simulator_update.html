@@ -1,0 +1,3515 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Fortnite 3D Third-Person Building & Editing Simulator</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;900&display=swap" rel="stylesheet">
+    <style>
+        * { box-sizing: border-box; user-select: none; }
+        body { margin: 0; overflow: hidden; background: #0f172a; font-family: 'Inter', sans-serif; }
+        #canvas-container { position: fixed; inset: 0; z-index: 1; }
+
+        /* Dynamic Fortnite Crosshair */
+        #crosshair {
+            position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            z-index: 15; pointer-events: none; transition: all 0.08s ease;
+        }
+        .ch-combat { width: 20px; height: 20px; }
+        .ch-combat::before, .ch-combat::after {
+            content: ''; position: absolute; background: rgba(255,255,255,0.92);
+            box-shadow: 0 0 3px rgba(0,0,0,0.8);
+        }
+        .ch-combat::before { top: 9px; left: 2px; width: 16px; height: 2px; }
+        .ch-combat::after { left: 9px; top: 2px; width: 2px; height: 16px; }
+        .ch-dot {
+            position: absolute; top: 50%; left: 50%; width: 3px; height: 3px;
+            background: #38bdf8; border-radius: 50%; transform: translate(-50%, -50%);
+        }
+        .ch-build {
+            width: 24px; height: 24px; border: 2px solid rgba(56, 189, 248, 0.85);
+            border-radius: 50%; box-shadow: 0 0 8px rgba(56, 189, 248, 0.5);
+        }
+        .ch-edit {
+            width: 14px; height: 14px; border: 2px solid #facc15;
+            transform: translate(-50%, -50%) rotate(45deg);
+            box-shadow: 0 0 8px rgba(250, 204, 21, 0.7);
+        }
+
+        /* Quickbar & HUD */
+        .slot-card {
+            background: rgba(15, 23, 42, 0.78);
+            backdrop-filter: blur(8px);
+            border: 2px solid rgba(148, 163, 184, 0.25);
+            transition: transform 0.08s ease, border-color 0.08s ease, background 0.08s ease;
+        }
+        .slot-card.active {
+            transform: translateY(-6px) scale(1.05);
+            border-color: #38bdf8;
+            background: rgba(14, 116, 144, 0.85);
+            box-shadow: 0 8px 20px rgba(56, 189, 248, 0.35);
+        }
+
+        /* Custom Scrollbar for Settings */
+        ::-webkit-scrollbar { width: 6px; }
+        ::-webkit-scrollbar-track { background: rgba(15, 23, 42, 0.5); }
+        ::-webkit-scrollbar-thumb { background: #38bdf8; border-radius: 9999px; }
+
+        input[type="range"] {
+            accent-color: #38bdf8;
+            cursor: pointer;
+        }
+    </style>
+</head>
+<body>
+
+<div id="canvas-container"></div>
+
+<!-- Center Crosshair -->
+<div id="crosshair" class="ch-combat">
+    <div class="ch-dot"></div>
+</div>
+
+<!-- Floating Damage Numbers Layer -->
+<div id="damage-numbers" class="fixed inset-0 z-20 pointer-events-none overflow-hidden"></div>
+
+<!-- Floating Remote Player Nametags Layer -->
+<div id="remote-nametags" class="fixed inset-0 z-15 pointer-events-none overflow-hidden"></div>
+
+<!-- Toast Notification Banner -->
+<div id="toast-banner" class="fixed top-20 left-1/2 -translate-x-1/2 z-40 hidden bg-slate-900/95 border border-sky-400/70 text-sky-200 px-4 py-2 rounded-xl text-xs font-bold shadow-xl backdrop-blur-md"></div>
+
+<!-- In-Game HUD -->
+<div id="hud" class="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between p-4 sm:p-6">
+    <!-- Top Bar -->
+    <div class="flex justify-between items-start gap-2">
+        <!-- Stats & Metrics -->
+        <div class="bg-slate-900/75 backdrop-blur-md border border-slate-700/60 rounded-xl px-4 py-2.5 text-white shadow-lg flex flex-wrap items-center gap-3 sm:gap-4 text-xs sm:text-sm">
+            <div>
+                <span class="text-slate-400 font-semibold">FPS:</span>
+                <span id="hud-fps" class="font-bold text-emerald-400 ml-1">60</span>
+            </div>
+            <div class="h-4 w-px bg-slate-700"></div>
+            <div>
+                <span class="text-slate-400 font-semibold">BUILDS:</span>
+                <span id="hud-builds" class="font-bold text-sky-400 ml-1">0</span>
+            </div>
+            <div class="h-4 w-px bg-slate-700"></div>
+            <div>
+                <span class="text-slate-400 font-semibold">LAST EDIT:</span>
+                <span id="hud-edit-time" class="font-bold text-amber-400 ml-1">-- ms</span>
+            </div>
+            <div class="h-4 w-px bg-slate-700"></div>
+            <div class="flex items-center gap-1.5">
+                <span id="hud-net-dot" class="inline-block w-2 h-2 rounded-full bg-amber-400"></span>
+                <span class="text-slate-400 font-semibold">ROOM:</span>
+                <span id="hud-room-code" class="font-black text-sky-300 tracking-wider">LOBBY1</span>
+                <span id="hud-player-count" class="ml-1 bg-slate-800 text-emerald-300 px-1.5 py-0.5 rounded text-[11px] font-bold">1 Online</span>
+            </div>
+        </div>
+
+        <!-- Quick Action Prompts -->
+        <div class="flex items-center gap-2 pointer-events-auto">
+            <button id="btn-copy-room-hud" class="bg-sky-600/85 hover:bg-sky-500 text-white text-xs font-bold px-3 py-2 rounded-lg shadow border border-sky-400/30 transition cursor-pointer">
+                Copy Room Code
+            </button>
+            <button id="btn-clear-hud" class="bg-rose-600/85 hover:bg-rose-500 text-white text-xs font-bold px-3 py-2 rounded-lg shadow border border-rose-400/30 transition cursor-pointer">
+                Reset Builds [<span class="bind-label" data-bind="clearBuilds">R</span>]
+            </button>
+            <button id="btn-open-settings" class="bg-slate-800/85 hover:bg-slate-700 text-white text-xs font-bold px-3 py-2 rounded-lg shadow border border-slate-600/50 transition cursor-pointer">
+                Settings / Friends [TAB]
+            </button>
+        </div>
+    </div>
+
+    <!-- Mode Banner / Edit Helper -->
+    <div id="edit-banner" class="hidden self-center bg-amber-500/20 border border-amber-400/60 backdrop-blur-md text-amber-200 px-5 py-1.5 rounded-full text-xs sm:text-sm font-bold tracking-wide shadow-lg">
+        EDIT MODE: Drag Tiles • Release to Confirm • Right-Click to Reset
+    </div>
+
+    <!-- Targeted Structure HP Bar (Pickaxe Mode) -->
+    <div id="target-hp-hud" class="hidden self-center bg-slate-900/80 border border-slate-700/70 backdrop-blur-md px-4 py-2 rounded-xl shadow-lg w-56 text-white">
+        <div class="flex justify-between items-center text-[11px] font-bold mb-1">
+            <span id="target-hp-label" class="uppercase tracking-wider text-amber-300">WOOD WALL</span>
+            <span id="target-hp-val" class="text-slate-200">150 / 150</span>
+        </div>
+        <div class="w-full h-2 bg-slate-800 rounded-full overflow-hidden">
+            <div id="target-hp-bar" class="h-full bg-emerald-400 transition-all duration-75" style="width: 100%"></div>
+        </div>
+    </div>
+
+    <!-- Bottom Bar -->
+    <div class="flex justify-between items-end">
+        <!-- Left Controls Legend -->
+        <div class="hidden md:block bg-slate-900/70 backdrop-blur-md border border-slate-700/50 rounded-xl p-3 text-xs text-slate-300 space-y-1">
+            <div><span class="text-white font-bold">WASD</span> Move • <span class="text-white font-bold">SHIFT</span> Sprint • <span class="text-white font-bold">SPACE</span> Jump</div>
+            <div><span class="text-sky-400 font-bold">LMB (Hold)</span> Swing Pickaxe / Turbo Build • <span class="text-amber-400 font-bold">[<span class="bind-label" data-bind="edit">G</span>]</span> Edit • <span class="text-rose-400 font-bold">RMB</span> Reset Edit</div>
+        </div>
+
+        <!-- Bottom-Right Fortnite Build Quickbar -->
+        <div class="ml-auto flex items-end gap-2 sm:gap-3">
+            <!-- Pickaxe / Combat Slot -->
+            <div id="slot-combat" class="slot-card active w-14 h-16 sm:w-16 sm:h-20 rounded-xl flex flex-col items-center justify-between p-1.5 text-white">
+                <span class="text-[10px] font-bold bg-slate-800 px-1.5 py-0.5 rounded text-slate-300 bind-label" data-bind="combat">1</span>
+                <svg class="w-7 h-7 text-slate-200" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M14.5 5.5L18.5 9.5M4 20L16 8M13 4C16.5 4 20 7.5 20 11" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+                <span class="text-[10px] font-bold uppercase tracking-wider text-slate-300">Pickaxe</span>
+            </div>
+
+            <!-- Wall Slot -->
+            <div id="slot-wall" class="slot-card w-14 h-16 sm:w-16 sm:h-20 rounded-xl flex flex-col items-center justify-between p-1.5 text-white">
+                <span class="text-[10px] font-bold bg-slate-800 px-1.5 py-0.5 rounded text-sky-300 bind-label" data-bind="wall">Q</span>
+                <svg class="w-7 h-7 text-sky-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <rect x="4" y="4" width="16" height="16" rx="1"/>
+                    <path d="M4 10H20M4 16H20M10 4V10M15 10V16M9 16V20"/>
+                </svg>
+                <span class="text-[10px] font-bold uppercase tracking-wider">Wall</span>
+            </div>
+
+            <!-- Floor Slot -->
+            <div id="slot-floor" class="slot-card w-14 h-16 sm:w-16 sm:h-20 rounded-xl flex flex-col items-center justify-between p-1.5 text-white">
+                <span class="text-[10px] font-bold bg-slate-800 px-1.5 py-0.5 rounded text-sky-300 bind-label" data-bind="floor">F</span>
+                <svg class="w-7 h-7 text-sky-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <polygon points="12 5 21 12 12 19 3 12 12 5"/>
+                    <line x1="7.5" y1="8.5" x2="16.5" y2="15.5"/>
+                    <line x1="16.5" y1="8.5" x2="7.5" y2="15.5"/>
+                </svg>
+                <span class="text-[10px] font-bold uppercase tracking-wider">Floor</span>
+            </div>
+
+            <!-- Ramp Slot -->
+            <div id="slot-ramp" class="slot-card w-14 h-16 sm:w-16 sm:h-20 rounded-xl flex flex-col items-center justify-between p-1.5 text-white">
+                <span class="text-[10px] font-bold bg-slate-800 px-1.5 py-0.5 rounded text-sky-300 bind-label" data-bind="ramp">E</span>
+                <svg class="w-7 h-7 text-sky-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M4 19L20 5V19H4Z"/>
+                    <line x1="8" y1="15.5" x2="12" y2="15.5"/>
+                    <line x1="12" y1="12" x2="16" y2="12"/>
+                </svg>
+                <span class="text-[10px] font-bold uppercase tracking-wider">Ramp</span>
+            </div>
+
+            <!-- Cone Slot -->
+            <div id="slot-cone" class="slot-card w-14 h-16 sm:w-16 sm:h-20 rounded-xl flex flex-col items-center justify-between p-1.5 text-white">
+                <span class="text-[10px] font-bold bg-slate-800 px-1.5 py-0.5 rounded text-sky-300 bind-label" data-bind="cone">V</span>
+                <svg class="w-7 h-7 text-sky-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <polygon points="12 4 21 18 3 18 12 4"/>
+                    <line x1="12" y1="4" x2="12" y2="18"/>
+                </svg>
+                <span class="text-[10px] font-bold uppercase tracking-wider">Cone</span>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Start / Pause & Settings Overlay -->
+<div id="menu-overlay" class="fixed inset-0 z-30 bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-700/80 rounded-2xl shadow-2xl w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden text-white">
+        <!-- Header -->
+        <div class="px-6 py-4 bg-gradient-to-r from-sky-900/60 via-slate-900 to-indigo-900/60 border-b border-slate-800 flex flex-wrap items-center justify-between gap-4">
+            <div>
+                <h1 class="text-xl sm:text-2xl font-black tracking-tight text-white flex items-center gap-2">
+                    <span class="inline-block w-3 h-3 rounded-full bg-sky-400 animate-pulse"></span>
+                    FORTNITE 3D BUILD & EDIT SIMULATOR
+                </h1>
+                <p class="text-xs text-slate-400">Online Multiplayer Freebuild Arena • Turbo Build • Fast Grid Editing</p>
+            </div>
+            <button id="btn-play" class="bg-sky-500 hover:bg-sky-400 active:scale-95 text-slate-950 font-black px-6 py-3 rounded-xl shadow-lg shadow-sky-500/30 transition text-sm sm:text-base cursor-pointer">
+                CLICK TO LOCK POINTER & PLAY
+            </button>
+        </div>
+
+        <!-- Tabs -->
+        <div class="flex overflow-x-auto border-b border-slate-800 bg-slate-950/40 px-6 gap-6 text-sm font-bold">
+            <button class="tab-btn py-3 border-b-2 border-sky-400 text-sky-400 whitespace-nowrap cursor-pointer" data-tab="multiplayer">Online & Friends</button>
+            <button class="tab-btn py-3 border-b-2 border-transparent text-slate-400 hover:text-white whitespace-nowrap cursor-pointer" data-tab="sensitivity">Sensitivity & Camera</button>
+            <button class="tab-btn py-3 border-b-2 border-transparent text-slate-400 hover:text-white whitespace-nowrap cursor-pointer" data-tab="keybinds">Keybinds</button>
+            <button class="tab-btn py-3 border-b-2 border-transparent text-slate-400 hover:text-white whitespace-nowrap cursor-pointer" data-tab="gameplay">Gameplay & Mechanics</button>
+        </div>
+
+        <!-- Settings Content -->
+        <div class="p-6 overflow-y-auto flex-1 space-y-6">
+            <!-- TAB 0: Online & Friends -->
+            <div id="tab-multiplayer" class="tab-panel grid grid-cols-1 md:grid-cols-2 gap-6">
+                <div class="bg-slate-800/50 p-4 rounded-xl border border-slate-700/50 space-y-4">
+                    <div class="flex items-center justify-between">
+                        <h3 class="text-sm font-bold uppercase tracking-wider text-sky-400">Friend Room & Lobby</h3>
+                        <span id="mp-status-badge" class="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-400/30">Connecting...</span>
+                    </div>
+
+                    <p class="text-xs text-slate-300">
+                        Share your <span class="text-sky-300 font-bold">Room Code</span> with friends so they can join your exact 3D arena, see you move, and build/edit together in real time.
+                    </p>
+
+                    <div class="bg-slate-900/80 p-3 rounded-xl border border-slate-700/70 flex items-center justify-between gap-2">
+                        <div>
+                            <div class="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Current Room Code</div>
+                            <div id="mp-current-room" class="text-lg font-black tracking-widest text-sky-400">LOBBY1</div>
+                        </div>
+                        <div class="flex gap-2">
+                            <button id="btn-copy-room-menu" class="bg-sky-500 hover:bg-sky-400 text-slate-950 font-black text-xs px-3 py-2 rounded-lg transition cursor-pointer">
+                                Copy Code
+                            </button>
+                            <button id="btn-create-private-room" class="bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs px-3 py-2 rounded-lg transition cursor-pointer">
+                                New Private Room
+                            </button>
+                        </div>
+                    </div>
+
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-300 mb-1.5">Join a Friend's Room Code</label>
+                        <div class="flex gap-2">
+                            <input type="text" id="mp-join-input" maxlength="12" placeholder="Enter code (e.g. FN4821)" class="flex-1 bg-slate-900 border border-slate-700 focus:border-sky-400 outline-none rounded-lg px-3 py-2 text-sm font-bold uppercase tracking-wider text-white">
+                            <button id="btn-join-room" class="bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs px-4 py-2 rounded-lg transition cursor-pointer">
+                                Join Room
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="text-[11px] text-slate-400 break-all bg-slate-950/50 p-2.5 rounded-lg border border-slate-800">
+                        <span class="font-bold text-slate-300">Your Player ID:</span> <span id="mp-user-id">Signing in...</span>
+                    </div>
+                </div>
+
+                <div class="bg-slate-800/50 p-4 rounded-xl border border-slate-700/50 space-y-4">
+                    <h3 class="text-sm font-bold uppercase tracking-wider text-sky-400">Your Profile & Online Players</h3>
+
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-300 mb-1">Display Name</label>
+                            <input type="text" id="mp-name-input" maxlength="16" value="Builder" class="w-full bg-slate-900 border border-slate-700 focus:border-sky-400 outline-none rounded-lg px-3 py-2 text-sm font-bold text-white">
+                        </div>
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-300 mb-1">Suit Accent Color</label>
+                            <div id="mp-color-picker" class="flex items-center gap-2 h-[38px]"></div>
+                        </div>
+                    </div>
+
+                    <div>
+                        <div class="flex justify-between items-center text-xs font-bold text-slate-300 mb-2">
+                            <span>Players in This Room</span>
+                            <span id="mp-roster-count" class="text-emerald-400">1 Active</span>
+                        </div>
+                        <div id="mp-player-list" class="space-y-1.5 max-h-40 overflow-y-auto pr-1"></div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- TAB 1: Sensitivity & Camera -->
+            <div id="tab-sensitivity" class="tab-panel hidden grid grid-cols-1 md:grid-cols-2 gap-6">
+                <div class="bg-slate-800/50 p-4 rounded-xl border border-slate-700/50 space-y-4">
+                    <h3 class="text-sm font-bold uppercase tracking-wider text-sky-400">Look & Build Sensitivity</h3>
+
+                    <div>
+                        <div class="flex justify-between text-xs font-semibold mb-1">
+                            <span>X-Axis Sensitivity</span>
+                            <span id="val-sensX" class="text-sky-400">10.0%</span>
+                        </div>
+                        <input type="range" id="set-sensX" min="1" max="35" step="0.5" value="10.0" class="w-full">
+                    </div>
+
+                    <div>
+                        <div class="flex justify-between text-xs font-semibold mb-1">
+                            <span>Y-Axis Sensitivity</span>
+                            <span id="val-sensY" class="text-sky-400">10.0%</span>
+                        </div>
+                        <input type="range" id="set-sensY" min="1" max="35" step="0.5" value="10.0" class="w-full">
+                    </div>
+
+                    <div>
+                        <div class="flex justify-between text-xs font-semibold mb-1">
+                            <span>Build Mode Multiplier</span>
+                            <span id="val-buildMult" class="text-sky-400">1.30x</span>
+                        </div>
+                        <input type="range" id="set-buildMult" min="0.5" max="3.0" step="0.05" value="1.30" class="w-full">
+                    </div>
+
+                    <div>
+                        <div class="flex justify-between text-xs font-semibold mb-1">
+                            <span>Edit Mode Multiplier</span>
+                            <span id="val-editMult" class="text-amber-400">1.40x</span>
+                        </div>
+                        <input type="range" id="set-editMult" min="0.5" max="3.0" step="0.05" value="1.40" class="w-full">
+                    </div>
+                </div>
+
+                <div class="bg-slate-800/50 p-4 rounded-xl border border-slate-700/50 space-y-4">
+                    <h3 class="text-sm font-bold uppercase tracking-wider text-sky-400">Third-Person Camera & FOV</h3>
+
+                    <div>
+                        <div class="flex justify-between text-xs font-semibold mb-1">
+                            <span>Field of View (FOV)</span>
+                            <span id="val-fov" class="text-sky-400">80°</span>
+                        </div>
+                        <input type="range" id="set-fov" min="65" max="105" step="1" value="80" class="w-full">
+                    </div>
+
+                    <div>
+                        <div class="flex justify-between text-xs font-semibold mb-1">
+                            <span>Over-Shoulder Offset</span>
+                            <span id="val-shoulder" class="text-sky-400">1.15m</span>
+                        </div>
+                        <input type="range" id="set-shoulder" min="0.4" max="1.8" step="0.05" value="1.15" class="w-full">
+                    </div>
+
+                    <div>
+                        <div class="flex justify-between text-xs font-semibold mb-1">
+                            <span>Camera Distance</span>
+                            <span id="val-camDist" class="text-sky-400">4.4m</span>
+                        </div>
+                        <input type="range" id="set-camDist" min="2.8" max="6.5" step="0.1" value="4.4" class="w-full">
+                    </div>
+                </div>
+            </div>
+
+            <!-- TAB 2: Keybinds -->
+            <div id="tab-keybinds" class="tab-panel hidden space-y-4">
+                <div class="flex justify-between items-center">
+                    <p class="text-xs text-slate-400">Click any button and press a keyboard key or mouse button (Mouse 3/4/5/Right-Click) to rebind.</p>
+                    <button id="btn-reset-binds" class="text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 px-3 py-1.5 rounded-lg border border-slate-600 font-semibold cursor-pointer">
+                        Reset to Defaults
+                    </button>
+                </div>
+                <div id="keybind-grid" class="grid grid-cols-1 sm:grid-cols-2 gap-3"></div>
+            </div>
+
+            <!-- TAB 3: Gameplay -->
+            <div id="tab-gameplay" class="tab-panel hidden grid grid-cols-1 md:grid-cols-2 gap-4">
+                <label class="flex items-center justify-between bg-slate-800/50 p-4 rounded-xl border border-slate-700/50 cursor-pointer">
+                    <div>
+                        <div class="font-bold text-sm">Confirm Edit on Release</div>
+                        <div class="text-xs text-slate-400">Automatically confirms your edit when releasing Left Mouse Button.</div>
+                    </div>
+                    <input type="checkbox" id="set-confirmRelease" checked class="w-5 h-5 accent-sky-400">
+                </label>
+
+                <label class="flex items-center justify-between bg-slate-800/50 p-4 rounded-xl border border-slate-700/50 cursor-pointer">
+                    <div>
+                        <div class="font-bold text-sm">Turbo Building</div>
+                        <div class="text-xs text-slate-400">Hold Left Mouse Button to continuously place pieces as you look around.</div>
+                    </div>
+                    <input type="checkbox" id="set-turboBuild" checked class="w-5 h-5 accent-sky-400">
+                </label>
+
+                <label class="flex items-center justify-between bg-slate-800/50 p-4 rounded-xl border border-slate-700/50 cursor-pointer">
+                    <div>
+                        <div class="font-bold text-sm">Disable Pre-Edits</div>
+                        <div class="text-xs text-slate-400">Prevents editing unplaced blueprint previews so you only edit placed builds.</div>
+                    </div>
+                    <input type="checkbox" id="set-disablePreEdit" checked class="w-5 h-5 accent-sky-400">
+                </label>
+
+                <label class="flex items-center justify-between bg-slate-800/50 p-4 rounded-xl border border-slate-700/50 cursor-pointer">
+                    <div>
+                        <div class="font-bold text-sm">Invert Y-Axis</div>
+                        <div class="text-xs text-slate-400">Reverses vertical camera look direction.</div>
+                    </div>
+                    <input type="checkbox" id="set-invertY" class="w-5 h-5 accent-sky-400">
+                </label>
+
+                <label class="flex items-center justify-between bg-slate-800/50 p-4 rounded-xl border border-emerald-900/50 cursor-pointer">
+                    <div>
+                        <div class="font-bold text-sm text-emerald-400">Performance Mode (Boost FPS)</div>
+                        <div class="text-xs text-emerald-200/70">Disables shadows, outlines, and lowers resolution for max frame rate.</div>
+                    </div>
+                    <input type="checkbox" id="set-performanceMode" class="w-5 h-5 accent-emerald-500">
+                </label>
+            </div>
+        </div>
+
+        <!-- Footer -->
+        <div class="px-6 py-3 bg-slate-950/60 border-t border-slate-800 flex justify-between items-center text-xs text-slate-400">
+            <span>Tip: Share your Room Code in "Online & Friends" to build and edit live with friends!</span>
+            <button id="btn-clear-menu" class="text-rose-400 hover:text-rose-300 font-bold cursor-pointer">Clear All Arena Builds</button>
+        </div>
+    </div>
+</div>
+
+<script>
+    // Firebase Configuration. Replace these strings with the actual keys from your Firebase Console.
+    window.__firebase_config = JSON.stringify({
+        apiKey: "YOUR_API_KEY",
+        authDomain: "YOUR_PROJECT.firebaseapp.com",
+        projectId: "YOUR_PROJECT_ID",
+        storageBucket: "YOUR_PROJECT.appspot.com",
+        messagingSenderId: "YOUR_SENDER_ID",
+        appId: "YOUR_APP_ID"
+    });
+    
+    // A unique identifier to keep your app's data isolated in your database
+    window.__app_id = "fortnite-web-sim"; 
+</script>
+
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+import { getFirestore, doc, setDoc, deleteDoc, onSnapshot, collection } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+function initSimulator() {
+    // =========================================================================
+    // 1. CONFIGURATION & SETTINGS
+    // =========================================================================
+    const DEFAULT_SETTINGS = {
+        sensX: 10.0,
+        sensY: 10.0,
+        buildMult: 1.30,
+        editMult: 1.40,
+        fov: 80,
+        shoulderOffset: 1.15,
+        camDistance: 4.4,
+        confirmOnRelease: true,
+        turboBuild: true,
+        disablePreEdits: true,
+        invertY: false,
+        performanceMode: true,
+        binds: {
+            combat: 'Digit1',
+            wall: 'KeyQ',
+            floor: 'KeyF',
+            ramp: 'KeyE',
+            cone: 'KeyV',
+            edit: 'KeyG',
+            resetEdit: 'Mouse2',
+            sprint: 'ShiftLeft',
+            jump: 'Space',
+            clearBuilds: 'KeyR'
+        }
+    };
+
+    const ACTION_LABELS = {
+        combat: 'Pickaxe / Combat Mode',
+        wall: 'Build: Wall',
+        floor: 'Build: Floor',
+        ramp: 'Build: Ramp / Stairs',
+        cone: 'Build: Cone / Roof',
+        edit: 'Edit Structure',
+        resetEdit: 'Reset Edit (in Edit Mode)',
+        sprint: 'Sprint',
+        jump: 'Jump',
+        clearBuilds: 'Reset All Builds'
+    };
+
+    // Load from localStorage or use defaults
+    let saved = null;
+    try { saved = JSON.parse(localStorage.getItem('fn_simulator_settings')); } catch(e) {}
+    
+    const settings = saved ? 
+        { ...DEFAULT_SETTINGS, ...saved, binds: { ...DEFAULT_SETTINGS.binds, ...(saved.binds || {}) } } 
+        : JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
+
+    function showToast(msg) {
+        const el = document.getElementById('toast-banner');
+        if (!el) return;
+        el.textContent = msg;
+        el.classList.remove('hidden');
+        clearTimeout(el._hideTimer);
+        el._hideTimer = setTimeout(() => el.classList.add('hidden'), 2400);
+    }
+
+    function copyTextToClipboard(text) {
+        const tempInput = document.createElement('input');
+        tempInput.value = text;
+        document.body.appendChild(tempInput);
+        tempInput.select();
+        try {
+            document.execCommand('copy');
+            showToast(`Copied Room Code: ${text}`);
+        } catch (e) {
+            showToast(`Room Code: ${text}`);
+        }
+        document.body.removeChild(tempInput);
+    }
+
+    function saveSettings() {
+        // Save preferences and keybinds to the browser device
+        localStorage.setItem('fn_simulator_settings', JSON.stringify(settings));
+        updateBindLabels();
+    }
+
+    function formatKeyCode(code) {
+        if (!code) return 'NONE';
+        if (code.startsWith('Key')) return code.slice(3);
+        if (code.startsWith('Digit')) return code.slice(5);
+        if (code === 'Space') return 'SPACE';
+        if (code === 'ShiftLeft' || code === 'ShiftRight') return 'SHIFT';
+        if (code === 'ControlLeft' || code === 'ControlRight') return 'CTRL';
+        if (code === 'AltLeft' || code === 'AltRight') return 'ALT';
+        if (code === 'Mouse0') return 'LMB';
+        if (code === 'Mouse1') return 'MMB';
+        if (code === 'Mouse2') return 'RMB';
+        if (code === 'Mouse3') return 'MB4';
+        if (code === 'Mouse4') return 'MB5';
+        return code.toUpperCase();
+    }
+
+    function updateBindLabels() {
+        document.querySelectorAll('.bind-label').forEach(el => {
+            const action = el.dataset.bind;
+            if (settings.binds[action]) {
+                el.textContent = formatKeyCode(settings.binds[action]);
+            }
+        });
+    }
+
+    // =========================================================================
+    // 2. THREE.JS SCENE, LIGHTING & ARENA SETUP
+    // =========================================================================
+    // Procedural Web Audio synthesizer (no external sound URLs)
+    const SoundFX = (() => {
+        let ctx = null;
+        function getCtx() {
+            if (!ctx) {
+                const AudioCtx = window.AudioContext || window.webkitAudioContext;
+                if (AudioCtx) ctx = new AudioCtx();
+            }
+            if (ctx && ctx.state === 'suspended') {
+                ctx.resume().catch(() => {});
+            }
+            return ctx;
+        }
+
+        function playTone(freqStart, freqEnd, duration, type = 'triangle', gainVal = 0.12) {
+            const ac = getCtx();
+            if (!ac) return;
+            try {
+                const now = ac.currentTime;
+                const osc = ac.createOscillator();
+                const gain = ac.createGain();
+                osc.type = type;
+                osc.frequency.setValueAtTime(freqStart, now);
+                osc.frequency.exponentialRampToValueAtTime(Math.max(20, freqEnd), now + duration);
+                gain.gain.setValueAtTime(gainVal, now);
+                gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+                osc.connect(gain);
+                gain.connect(ac.destination);
+                osc.start(now);
+                osc.stop(now + duration);
+            } catch (e) {}
+        }
+
+        return {
+            swing() { playTone(260, 95, 0.14, 'sine', 0.08); },
+            woodHit(isCrit) {
+                playTone(170, 65, 0.11, 'triangle', 0.16);
+                if (isCrit) playTone(660, 1040, 0.16, 'sine', 0.14);
+            },
+            buildBreak() { playTone(140, 42, 0.22, 'sawtooth', 0.14); },
+            buildPlace() { playTone(210, 110, 0.08, 'triangle', 0.09); }
+        };
+    })();
+
+    const GRID_SIZE = 4.0;
+    const WALL_HEIGHT = 3.2;
+    const CONE_HEIGHT = 2.55;
+
+    const container = document.getElementById('canvas-container');
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x0f172a);
+    scene.fog = new THREE.FogExp2(0x0f172a, 0.0085);
+
+    const camera = new THREE.PerspectiveCamera(
+        settings.fov,
+        window.innerWidth / window.innerHeight,
+        0.1,
+        300
+    );
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    container.appendChild(renderer.domElement);
+
+    // Three-Point / Sky-Ground Lighting
+    const hemiLight = new THREE.HemisphereLight(0xbae6fd, 0x1e293b, 0.85);
+    hemiLight.position.set(0, 50, 0);
+    scene.add(hemiLight);
+
+    const dirLight = new THREE.DirectionalLight(0xffffff, 1.05);
+    dirLight.position.set(36, 58, 28);
+    dirLight.castShadow = true;
+    dirLight.shadow.mapSize.width = 2048;
+    dirLight.shadow.mapSize.height = 2048;
+    dirLight.shadow.camera.near = 5;
+    dirLight.shadow.camera.far = 160;
+    const shadowBound = 55;
+    dirLight.shadow.camera.left = -shadowBound;
+    dirLight.shadow.camera.right = shadowBound;
+    dirLight.shadow.camera.top = shadowBound;
+    dirLight.shadow.camera.bottom = -shadowBound;
+    dirLight.shadow.bias = -0.0005;
+    scene.add(dirLight);
+    
+    function applyPerformanceMode(isPerf) {
+        // 1. Lower resolution (huge FPS boost on high-DPI screens)
+        renderer.setPixelRatio(isPerf ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+        
+        // 2. Disable heavy shadows
+        dirLight.castShadow = !isPerf;
+        
+        // 3. Hide all black outlines (cuts draw calls in half)
+        scene.traverse(child => {
+            if (child.isLineSegments && child.material === buildEdgeLineMat) {
+                child.visible = !isPerf;
+            }
+        });
+    }
+
+    // Freebuild Practice Floor & 4.0m Snap Grid
+    const groundGeo = new THREE.PlaneGeometry(160, 160);
+    const groundMat = new THREE.MeshStandardMaterial({
+        color: 0x1e293b,
+        roughness: 0.88,
+        metalness: 0.08
+    });
+    const groundMesh = new THREE.Mesh(groundGeo, groundMat);
+    groundMesh.rotation.x = -Math.PI / 2;
+    groundMesh.receiveShadow = true;
+    scene.add(groundMesh);
+
+    const gridHelper = new THREE.GridHelper(160, 40, 0x38bdf8, 0x334155);
+    gridHelper.position.y = 0.005;
+    gridHelper.material.transparent = true;
+    gridHelper.material.opacity = 0.35;
+    scene.add(gridHelper);
+
+    function createEnvironmentProps() {
+        const pillarMat = new THREE.MeshStandardMaterial({
+            color: 0x0f172a,
+            roughness: 0.7,
+            metalness: 0.2
+        });
+        const trimMat = new THREE.MeshStandardMaterial({
+            color: 0x38bdf8,
+            emissive: 0x0284c7,
+            emissiveIntensity: 0.5
+        });
+
+        const corners = [
+            [-78, -78], [78, -78], [-78, 78], [78, 78],
+            [0, -78], [0, 78], [-78, 0], [78, 0]
+        ];
+
+        corners.forEach(([x, z]) => {
+            const pillar = new THREE.Mesh(new THREE.BoxGeometry(1.6, 14, 1.6), pillarMat);
+            pillar.position.set(x, 7, z);
+            pillar.castShadow = true;
+            pillar.receiveShadow = true;
+            scene.add(pillar);
+
+            const beacon = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.35, 1.75), trimMat);
+            beacon.position.set(x, 13.5, z);
+            scene.add(beacon);
+        });
+    }
+    createEnvironmentProps();
+
+    // =========================================================================
+    // 3. STYLIZED 3D THIRD-PERSON CHARACTER AVATAR
+    // =========================================================================
+    const AVATAR_COLORS = [
+        { name: 'Sky Blue', hex: '#38bdf8' },
+        { name: 'Emerald', hex: '#10b981' },
+        { name: 'Cyber Pink', hex: '#f43f5e' },
+        { name: 'Solar Gold', hex: '#f59e0b' },
+        { name: 'Neon Violet', hex: '#a855f7' },
+        { name: 'Ice White', hex: '#f8fafc' }
+    ];
+
+    class PlayerCharacter {
+        constructor(accentHex = '#38bdf8') {
+            this.root = new THREE.Group();
+            this.bodyPivot = new THREE.Group();
+            this.root.add(this.bodyPivot);
+
+            const skinMat = new THREE.MeshStandardMaterial({ color: 0xfdba74, roughness: 0.6 });
+            const suitMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.5 });
+            this.accentMat = new THREE.MeshStandardMaterial({
+                color: new THREE.Color(accentHex),
+                roughness: 0.3,
+                emissive: new THREE.Color(accentHex),
+                emissiveIntensity: 0.35
+            });
+            const hairMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.8 });
+            const packMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.4 });
+
+            // Torso
+            this.torso = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.72, 0.30), suitMat);
+            this.torso.position.y = 1.18;
+            this.torso.castShadow = true;
+            this.bodyPivot.add(this.torso);
+
+            // Chest neon trim
+            const chestStripe = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.10, 0.32), this.accentMat);
+            chestStripe.position.y = 1.32;
+            this.bodyPivot.add(chestStripe);
+
+            // Back-bling
+            const backpack = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.46, 0.18), packMat);
+            backpack.position.set(0, 1.22, -0.22);
+            backpack.castShadow = true;
+            this.bodyPivot.add(backpack);
+
+            const packCore = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.24, 0.04), this.accentMat);
+            packCore.position.set(0, 1.22, -0.31);
+            this.bodyPivot.add(packCore);
+
+            // Head & Visor
+            this.headGroup = new THREE.Group();
+            this.headGroup.position.y = 1.72;
+            this.bodyPivot.add(this.headGroup);
+
+            const head = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.38, 0.36), skinMat);
+            head.castShadow = true;
+            this.headGroup.add(head);
+
+            const hair = new THREE.Mesh(new THREE.BoxGeometry(0.39, 0.16, 0.40), hairMat);
+            hair.position.set(0, 0.14, -0.02);
+            this.headGroup.add(hair);
+
+            const visor = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.11, 0.06), this.accentMat);
+            visor.position.set(0, 0.02, 0.18);
+            this.headGroup.add(visor);
+
+            // Articulated Limbs
+            this.leftArm = this.createLimb(0.16, 0.62, 0.16, suitMat, skinMat);
+            this.leftArm.position.set(-0.38, 1.48, 0);
+            this.bodyPivot.add(this.leftArm);
+
+            this.rightArm = this.createLimb(0.16, 0.62, 0.16, suitMat, skinMat);
+            this.rightArm.position.set(0.38, 1.48, 0);
+            this.bodyPivot.add(this.rightArm);
+
+            this.leftLeg = this.createLimb(0.20, 0.78, 0.22, suitMat, hairMat);
+            this.leftLeg.position.set(-0.16, 0.82, 0);
+            this.bodyPivot.add(this.leftLeg);
+
+            this.rightLeg = this.createLimb(0.20, 0.78, 0.22, suitMat, hairMat);
+            this.rightLeg.position.set(0.16, 0.82, 0);
+            this.bodyPivot.add(this.rightLeg);
+
+            // Held Pickaxe & Slash Trail
+            this.pickaxe = new THREE.Group();
+            const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.95, 8), packMat);
+            shaft.rotation.x = Math.PI / 2;
+            shaft.position.z = 0.25;
+            const blade = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.06, 0.08), this.accentMat);
+            blade.position.set(0, 0, 0.68);
+
+            const swingArcMat = new THREE.MeshBasicMaterial({
+                color: new THREE.Color(accentHex),
+                transparent: true,
+                opacity: 0.0,
+                side: THREE.DoubleSide,
+                depthWrite: false
+            });
+            this.swingArc = new THREE.Mesh(
+                new THREE.RingGeometry(0.42, 0.78, 16, 1, -Math.PI * 0.35, Math.PI * 0.7),
+                swingArcMat
+            );
+            this.swingArc.rotation.x = Math.PI / 2;
+            this.swingArc.position.set(0, 0, 0.25);
+
+            this.pickaxe.add(shaft, blade, this.swingArc);
+            this.pickaxe.position.set(0, -0.52, 0.08);
+            this.rightArm.add(this.pickaxe);
+
+            // Held Blueprint
+            this.blueprint = new THREE.Group();
+            const paper = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.02, 0.26), this.accentMat);
+            paper.position.set(0, -0.52, 0.22);
+            this.blueprint.add(paper);
+            this.blueprint.visible = false;
+            this.rightArm.add(this.blueprint);
+
+            this.animTime = 0;
+            this.swingTimer = 0;
+            this.swingDuration = 0.36;
+            scene.add(this.root);
+        }
+
+        setAccentColor(hex) {
+            this.accentMat.color.set(hex);
+            this.accentMat.emissive.set(hex);
+            this.swingArc.material.color.set(hex);
+        }
+
+        dispose() {
+            scene.remove(this.root);
+        }
+
+        triggerSwing() {
+            this.swingTimer = this.swingDuration;
+        }
+
+        createLimb(w, h, d, topMat, tipMat) {
+            const pivot = new THREE.Group();
+            const upper = new THREE.Mesh(new THREE.BoxGeometry(w, h * 0.75, d), topMat);
+            upper.position.y = -h * 0.375;
+            upper.castShadow = true;
+
+            const tip = new THREE.Mesh(new THREE.BoxGeometry(w * 0.96, h * 0.25, d * 0.96), tipMat);
+            tip.position.y = -h * 0.875;
+            tip.castShadow = true;
+
+            pivot.add(upper, tip);
+            return pivot;
+        }
+
+        setToolMode(mode) {
+            const isCombat = mode === 'combat';
+            this.pickaxe.visible = isCombat;
+            this.blueprint.visible = !isCombat;
+        }
+
+        updateAnimation(dt, speed, isGrounded, isSprinting, mode, pitch) {
+            this.animTime += dt * (isSprinting ? 13 : 9);
+            this.headGroup.rotation.x = THREE.MathUtils.clamp(-pitch * 0.45, -0.5, 0.5);
+
+            if (!isGrounded) {
+                this.leftLeg.rotation.x = THREE.MathUtils.lerp(this.leftLeg.rotation.x, 0.45, dt * 10);
+                this.rightLeg.rotation.x = THREE.MathUtils.lerp(this.rightLeg.rotation.x, -0.35, dt * 10);
+                this.leftArm.rotation.x = THREE.MathUtils.lerp(this.leftArm.rotation.x, -0.6, dt * 10);
+                this.rightArm.rotation.x = THREE.MathUtils.lerp(this.rightArm.rotation.x, -0.8, dt * 10);
+            } else if (speed > 0.4) {
+                const amp = isSprinting ? 0.85 : 0.55;
+                this.leftLeg.rotation.x = Math.sin(this.animTime) * amp;
+                this.rightLeg.rotation.x = -Math.sin(this.animTime) * amp;
+                this.leftArm.rotation.x = -Math.sin(this.animTime) * amp * 0.8;
+
+                if (mode === 'combat') {
+                    this.rightArm.rotation.x = Math.sin(this.animTime) * amp * 0.6 - 0.3;
+                } else {
+                    this.rightArm.rotation.x = -0.85 + Math.sin(this.animTime * 0.5) * 0.08;
+                }
+                this.bodyPivot.position.y = Math.abs(Math.cos(this.animTime)) * 0.06;
+            } else {
+                const breathe = Math.sin(this.animTime * 0.35);
+                this.leftLeg.rotation.x = THREE.MathUtils.lerp(this.leftLeg.rotation.x, 0, dt * 10);
+                this.rightLeg.rotation.x = THREE.MathUtils.lerp(this.rightLeg.rotation.x, 0, dt * 10);
+                this.leftArm.rotation.x = breathe * 0.04;
+                this.rightArm.rotation.x = mode === 'combat' ? -0.25 + breathe * 0.04 : -0.85 + breathe * 0.04;
+                this.bodyPivot.position.y = breathe * 0.015;
+            }
+
+            // Pickaxe swing animation override
+            if (this.swingTimer > 0 && mode === 'combat') {
+                this.swingTimer = Math.max(0, this.swingTimer - dt);
+                const progress = 1 - (this.swingTimer / this.swingDuration);
+                const slashCurve = Math.sin(progress * Math.PI);
+                this.rightArm.rotation.x = -1.75 + progress * 2.55;
+                this.rightArm.rotation.z = -0.35 * slashCurve;
+                this.bodyPivot.rotation.y = (0.35 - progress * 0.7) * slashCurve;
+                this.swingArc.material.opacity = slashCurve * 0.65;
+            } else {
+                this.rightArm.rotation.z = THREE.MathUtils.lerp(this.rightArm.rotation.z, 0, dt * 14);
+                this.bodyPivot.rotation.y = THREE.MathUtils.lerp(this.bodyPivot.rotation.y, 0, dt * 14);
+                this.swingArc.material.opacity = 0;
+            }
+        }
+    }
+
+    const player = new PlayerCharacter();
+
+    // =========================================================================
+    // 4. BUILD MATERIALS & 3D PIECE GEOMETRY BUILDERS
+    // =========================================================================
+    function createWoodTextures() {
+        const size = 512;
+        const colorCanvas = document.createElement('canvas');
+        colorCanvas.width = size;
+        colorCanvas.height = size;
+        const cCtx = colorCanvas.getContext('2d');
+
+        const bumpCanvas = document.createElement('canvas');
+        bumpCanvas.width = size;
+        bumpCanvas.height = size;
+        const bCtx = bumpCanvas.getContext('2d');
+
+        // Base warm timber tone
+        cCtx.fillStyle = '#b96f32';
+        cCtx.fillRect(0, 0, size, size);
+        bCtx.fillStyle = '#808080';
+        bCtx.fillRect(0, 0, size, size);
+
+        const plankCount = 8;
+        const plankH = size / plankCount;
+        const plankShades = ['#c67938', '#b86c2e', '#cf8240', '#ad6327', '#c17434', '#b4682b', '#ca7d3c', '#b76b2d'];
+
+        for (let i = 0; i < plankCount; i++) {
+            const y = i * plankH;
+            cCtx.fillStyle = plankShades[i % plankShades.length];
+            cCtx.fillRect(0, y, size, plankH);
+
+            // Subtle plank highlight & groove shadow
+            cCtx.fillStyle = 'rgba(255, 224, 178, 0.14)';
+            cCtx.fillRect(0, y + 2, size, 3);
+            cCtx.fillStyle = 'rgba(42, 20, 6, 0.45)';
+            cCtx.fillRect(0, y, size, 3);
+
+            bCtx.fillStyle = '#b0b0b0';
+            bCtx.fillRect(0, y + 3, size, 3);
+            bCtx.fillStyle = '#202020';
+            bCtx.fillRect(0, y, size, 3);
+
+            // Organic horizontal wood grain streaks
+            for (let g = 0; g < 18; g++) {
+                const gy = y + 5 + ((i * 37 + g * 19) % (plankH - 8));
+                const gx = ((i * 97 + g * 53) % size);
+                const gw = 60 + ((g * 41) % 180);
+                cCtx.fillStyle = g % 2 === 0 ? 'rgba(68, 32, 10, 0.14)' : 'rgba(255, 215, 165, 0.10)';
+                cCtx.fillRect(gx, gy, gw, 1.5);
+                if (gx + gw > size) {
+                    cCtx.fillRect(gx - size, gy, gw, 1.5);
+                }
+
+                bCtx.fillStyle = g % 2 === 0 ? 'rgba(95, 95, 95, 0.35)' : 'rgba(155, 155, 155, 0.35)';
+                bCtx.fillRect(gx, gy, gw, 1.5);
+            }
+
+            // Vertical board joint seam staggered per row
+            const jointX = ((i * 173 + 90) % (size - 40)) + 20;
+            cCtx.fillStyle = 'rgba(42, 20, 6, 0.38)';
+            cCtx.fillRect(jointX, y, 2.5, plankH);
+            bCtx.fillStyle = '#282828';
+            bCtx.fillRect(jointX, y, 2.5, plankH);
+        }
+
+        const colorMap = new THREE.CanvasTexture(colorCanvas);
+        colorMap.wrapS = THREE.RepeatWrapping;
+        colorMap.wrapT = THREE.RepeatWrapping;
+        colorMap.anisotropy = 4;
+
+        const bumpMap = new THREE.CanvasTexture(bumpCanvas);
+        bumpMap.wrapS = THREE.RepeatWrapping;
+        bumpMap.wrapT = THREE.RepeatWrapping;
+        bumpMap.anisotropy = 4;
+
+        return { colorMap, bumpMap };
+    }
+
+    const woodTextures = createWoodTextures();
+
+    const placedBuildMat = new THREE.MeshStandardMaterial({
+        map: woodTextures.colorMap,
+        bumpMap: woodTextures.bumpMap,
+        bumpScale: 0.035,
+        color: 0xf4cfa4,
+        roughness: 0.72,
+        metalness: 0.05
+    });
+
+    const woodTrimMat = new THREE.MeshStandardMaterial({
+        map: woodTextures.colorMap,
+        bumpMap: woodTextures.bumpMap,
+        bumpScale: 0.025,
+        color: 0xb9753c,
+        roughness: 0.68,
+        metalness: 0.08
+    });
+
+    const woodDarkMat = new THREE.MeshStandardMaterial({
+        color: 0x5c3317,
+        roughness: 0.82,
+        metalness: 0.06
+    });
+
+    const buildEdgeLineMat = new THREE.LineBasicMaterial({
+        color: 0x3b1f0b,
+        transparent: true,
+        opacity: 0.55
+    });
+
+    const previewValidMat = new THREE.MeshBasicMaterial({
+        color: 0x38bdf8,
+        transparent: true,
+        opacity: 0.34,
+        side: THREE.DoubleSide,
+        depthWrite: false
+    });
+
+    const previewInvalidMat = new THREE.MeshBasicMaterial({
+        color: 0xf43f5e,
+        transparent: true,
+        opacity: 0.34,
+        side: THREE.DoubleSide,
+        depthWrite: false
+    });
+
+    const previewValidEdgeMat = new THREE.LineBasicMaterial({
+        color: 0x7dd3fc,
+        transparent: true,
+        opacity: 0.9
+    });
+
+    const previewInvalidEdgeMat = new THREE.LineBasicMaterial({
+        color: 0xfda4af,
+        transparent: true,
+        opacity: 0.9
+    });
+
+    function addEdgeOutline(mesh, edgeMat = buildEdgeLineMat) {
+        if (!mesh.geometry) return;
+        const edges = new THREE.LineSegments(new THREE.EdgesGeometry(mesh.geometry, 28), edgeMat);
+        
+        // Automatically hide outlines on newly placed builds if Performance Mode is on
+        if (edgeMat === buildEdgeLineMat && settings.performanceMode) {
+            edges.visible = false;
+        }
+        
+        mesh.add(edges);
+    }
+
+    function createRampSlopeMesh(width, zStart, zEnd, material, detailed = true) {
+        const hw = width / 2;
+        const thick = 0.16;
+        const spanZ = Math.abs(zStart - zEnd);
+        const isHalfDepth = spanZ < GRID_SIZE * 0.75;
+
+        // Calculate exact height bounds matching getRampSurfaceYAt
+        const halfW = GRID_SIZE / 2;
+        const tStart = THREE.MathUtils.clamp((halfW - zStart) / GRID_SIZE, 0, 1);
+        const tEnd = THREE.MathUtils.clamp((halfW - zEnd) / GRID_SIZE, 0, 1);
+        const yBot0 = tStart * WALL_HEIGHT;
+        const yBot1 = tEnd * WALL_HEIGHT;
+        const yTop0 = yBot0 + thick;
+        const yTop1 = yBot1 + thick;
+
+        const v = [
+            -hw, yBot0, zStart,
+             hw, yBot0, zStart,
+             hw, yBot1, zEnd,
+            -hw, yBot1, zEnd,
+            -hw, yTop0, zStart,
+             hw, yTop0, zStart,
+             hw, yTop1, zEnd,
+            -hw, yTop1, zEnd
+        ];
+
+        const indices = [
+            4, 5, 6,  4, 6, 7,
+            0, 2, 1,  0, 3, 2,
+            0, 1, 5,  0, 5, 4,
+            2, 3, 7,  2, 7, 6,
+            3, 0, 4,  3, 4, 7,
+            1, 2, 6,  1, 6, 5
+        ];
+
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.Float32BufferAttribute(v, 3));
+        geo.setIndex(indices);
+        geo.computeVertexNormals();
+        const rootMesh = new THREE.Mesh(geo, material);
+
+        if (!detailed) {
+            return rootMesh;
+        }
+
+        // Add architectural stair stringers (side rails) & stepped wooden treads
+        const run = zStart - zEnd;
+        const rise = yTop1 - yTop0;
+        const slopeLen = Math.hypot(run, rise);
+        const slopeAngle = Math.atan2(rise, run);
+        const midY = (yBot0 + yTop1) * 0.5;
+        const midZ = (zStart + zEnd) * 0.5;
+
+        const stringerThick = 0.11;
+        const stringerHeight = 0.24;
+        const stringerGeo = new THREE.BoxGeometry(stringerThick, stringerHeight, slopeLen);
+        [-hw + stringerThick * 0.55, hw - stringerThick * 0.55].forEach(sx => {
+            const stringer = new THREE.Mesh(stringerGeo, woodTrimMat);
+            stringer.position.set(sx, midY, midZ);
+            stringer.rotation.x = slopeAngle;
+            stringer.castShadow = true;
+            stringer.receiveShadow = true;
+            addEdgeOutline(stringer);
+            rootMesh.add(stringer);
+        });
+
+        // Stepped wooden treads along the ramp incline
+        const stepCount = isHalfDepth ? 5 : 10;
+        const treadWidth = width - stringerThick * 1.9;
+        const treadDepth = (run / stepCount) * 1.06;
+        const treadThick = 0.065;
+        const treadGeo = new THREE.BoxGeometry(treadWidth, treadThick, treadDepth);
+        const riserGeo = new THREE.BoxGeometry(treadWidth * 0.96, (rise / stepCount) * 0.85, 0.045);
+
+        for (let s = 0; s < stepCount; s++) {
+            const f0 = s / stepCount;
+            const f1 = (s + 1) / stepCount;
+            const fMid = (f0 + f1) * 0.5;
+            const treadY = THREE.MathUtils.lerp(yTop0, yTop1, f1) - treadThick * 0.25;
+            const treadZ = THREE.MathUtils.lerp(zStart, zEnd, fMid);
+
+            const tread = new THREE.Mesh(treadGeo, woodTrimMat);
+            tread.position.set(0, treadY, treadZ);
+            tread.castShadow = true;
+            tread.receiveShadow = true;
+            addEdgeOutline(tread);
+            rootMesh.add(tread);
+
+            const riser = new THREE.Mesh(riserGeo, woodDarkMat);
+            riser.position.set(0, treadY - (rise / stepCount) * 0.45, THREE.MathUtils.lerp(zStart, zEnd, f0));
+            rootMesh.add(riser);
+        }
+
+        return rootMesh;
+    }
+
+    function buildConeGeometryFromTiles(tiles) {
+        const halfW = GRID_SIZE / 2;
+        const yNW = tiles[0] ? 0 : CONE_HEIGHT;
+        const yNE = tiles[1] ? 0 : CONE_HEIGHT;
+        const ySW = tiles[2] ? 0 : CONE_HEIGHT;
+        const ySE = tiles[3] ? 0 : CONE_HEIGHT;
+
+        const nw = [-halfW, yNW, -halfW];
+        const ne = [ halfW, yNE, -halfW];
+        const sw = [-halfW, ySW,  halfW];
+        const se = [ halfW, ySE,  halfW];
+        const apex = [0, CONE_HEIGHT, 0];
+
+        const positions = [
+            ...nw, ...apex, ...ne,
+            ...ne, ...apex, ...se,
+            ...se, ...apex, ...sw,
+            ...sw, ...apex, ...nw
+        ];
+
+        const uvs = [
+            0, 0,  0.5, 1,  1, 0,
+            0, 0,  0.5, 1,  1, 0,
+            0, 0,  0.5, 1,  1, 0,
+            0, 0,  0.5, 1,  1, 0
+        ];
+
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+        geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+        geo.computeVertexNormals();
+        return geo;
+    }
+
+    function createBeamBetween(p1, p2, thickness, material) {
+        const dir = new THREE.Vector3().subVectors(p2, p1);
+        const len = dir.length();
+        if (len < 0.01) return null;
+        const mid = new THREE.Vector3().addVectors(p1, p2).multiplyScalar(0.5);
+        const geo = new THREE.BoxGeometry(thickness, thickness, len + thickness * 0.4);
+        const mesh = new THREE.Mesh(geo, material);
+        mesh.position.copy(mid);
+        mesh.lookAt(p2);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        addEdgeOutline(mesh);
+        return mesh;
+    }
+
+    class BuildPiece {
+        constructor(type, position, rotIndex, id = null) {
+            this.id = id || `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+            this.type = type;
+            this.position = position.clone();
+            this.rotIndex = rotIndex;
+            this.gridCols = type === 'wall' ? 3 : 2;
+            this.gridRows = type === 'wall' ? 3 : 2;
+            this.tiles = new Array(this.gridCols * this.gridRows).fill(true);
+            this.maxHp = 150;
+            this.hp = 150;
+            this.hitPulse = 0;
+            this.spawnPulse = 1.0;
+
+            this.group = new THREE.Group();
+            this.group.position.copy(this.position);
+            this.group.rotation.y = this.rotIndex * (Math.PI / 2);
+            this.solidMeshes = [];
+
+            this.rebuildGeometry();
+            scene.add(this.group);
+        }
+
+        registerMesh(mesh, isSolidCollider = true) {
+            mesh.castShadow = true;
+            mesh.receiveShadow = true;
+            mesh.userData.buildPiece = this;
+            mesh.traverse(child => {
+                child.userData.buildPiece = this;
+            });
+            this.group.add(mesh);
+            if (isSolidCollider) {
+                this.solidMeshes.push(mesh);
+            }
+        }
+
+        rebuildGeometry() {
+            while (this.group.children.length > 0) {
+                const child = this.group.children[0];
+                this.group.remove(child);
+                child.traverse(n => {
+                    if (n.geometry) n.geometry.dispose();
+                });
+            }
+            this.solidMeshes = [];
+            this.spawnPulse = 1.0;
+
+            const halfW = GRID_SIZE / 2;
+
+            if (this.type === 'wall') {
+                const cellW = GRID_SIZE / 3;
+                const cellH = WALL_HEIGHT / 3;
+                const isSolid = (r, c) => (r >= 0 && r < 3 && c >= 0 && c < 3) ? this.tiles[r * 3 + c] : false;
+
+                for (let r = 0; r < 3; r++) {
+                    for (let c = 0; c < 3; c++) {
+                        if (!isSolid(r, c)) continue;
+                        const cx = (c - 1) * cellW;
+                        const cy = WALL_HEIGHT - (r + 0.5) * cellH;
+
+                        // Main planked cell panel
+                        const panel = new THREE.Mesh(new THREE.BoxGeometry(cellW, cellH, 0.15), placedBuildMat);
+                        panel.position.set(cx, cy, 0);
+                        addEdgeOutline(panel);
+                        this.registerMesh(panel, true);
+
+                        // Architectural timber framing along exposed outer or edited cutout edges
+                        const frameDepth = 0.21;
+                        const frameThick = 0.095;
+
+                        // Top edge beam (roof cap or window header)
+                        if (!isSolid(r - 1, c)) {
+                            const topTrim = new THREE.Mesh(new THREE.BoxGeometry(cellW + 0.04, frameThick, frameDepth), woodTrimMat);
+                            topTrim.position.set(cx, cy + cellH * 0.5 - frameThick * 0.45, 0);
+                            addEdgeOutline(topTrim);
+                            this.registerMesh(topTrim, false);
+                        }
+                        // Bottom edge beam (sill plate or window sill)
+                        if (!isSolid(r + 1, c)) {
+                            const botTrim = new THREE.Mesh(new THREE.BoxGeometry(cellW + 0.06, frameThick * 1.15, frameDepth + 0.03), woodTrimMat);
+                            botTrim.position.set(cx, cy - cellH * 0.5 + frameThick * 0.5, 0);
+                            addEdgeOutline(botTrim);
+                            this.registerMesh(botTrim, false);
+                        }
+                        // Left post / jamb
+                        if (!isSolid(r, c - 1)) {
+                            const leftPost = new THREE.Mesh(new THREE.BoxGeometry(frameThick, cellH, frameDepth), woodTrimMat);
+                            leftPost.position.set(cx - cellW * 0.5 + frameThick * 0.45, cy, 0);
+                            addEdgeOutline(leftPost);
+                            this.registerMesh(leftPost, false);
+                        }
+                        // Right post / jamb
+                        if (!isSolid(r, c + 1)) {
+                            const rightPost = new THREE.Mesh(new THREE.BoxGeometry(frameThick, cellH, frameDepth), woodTrimMat);
+                            rightPost.position.set(cx + cellW * 0.5 - frameThick * 0.45, cy, 0);
+                            addEdgeOutline(rightPost);
+                            this.registerMesh(rightPost, false);
+                        }
+                    }
+                }
+            } else if (this.type === 'floor') {
+                const cellW = GRID_SIZE / 2;
+                const isSolid = (r, c) => (r >= 0 && r < 2 && c >= 0 && c < 2) ? this.tiles[r * 2 + c] : false;
+
+                for (let r = 0; r < 2; r++) {
+                    for (let c = 0; c < 2; c++) {
+                        if (!isSolid(r, c)) continue;
+                        const cx = (c - 0.5) * cellW;
+                        const cz = (r - 0.5) * cellW;
+
+                        const deck = new THREE.Mesh(new THREE.BoxGeometry(cellW, 0.15, cellW), placedBuildMat);
+                        deck.position.set(cx, 0, cz);
+                        addEdgeOutline(deck);
+                        this.registerMesh(deck, true);
+
+                        // Under-floor structural cross-joists
+                        const joist = new THREE.Mesh(new THREE.BoxGeometry(cellW * 0.94, 0.09, 0.11), woodDarkMat);
+                        joist.position.set(cx, -0.09, cz);
+                        this.registerMesh(joist, false);
+
+                        // Perimeter rim joists around active outer/cut edges
+                        const rimH = 0.19;
+                        const rimT = 0.095;
+                        if (!isSolid(r - 1, c)) {
+                            const rimN = new THREE.Mesh(new THREE.BoxGeometry(cellW + 0.02, rimH, rimT), woodTrimMat);
+                            rimN.position.set(cx, -0.01, cz - cellW * 0.5 + rimT * 0.45);
+                            addEdgeOutline(rimN);
+                            this.registerMesh(rimN, false);
+                        }
+                        if (!isSolid(r + 1, c)) {
+                            const rimS = new THREE.Mesh(new THREE.BoxGeometry(cellW + 0.02, rimH, rimT), woodTrimMat);
+                            rimS.position.set(cx, -0.01, cz + cellW * 0.5 - rimT * 0.45);
+                            addEdgeOutline(rimS);
+                            this.registerMesh(rimS, false);
+                        }
+                        if (!isSolid(r, c - 1)) {
+                            const rimW = new THREE.Mesh(new THREE.BoxGeometry(rimT, rimH, cellW + 0.02), woodTrimMat);
+                            rimW.position.set(cx - cellW * 0.5 + rimT * 0.45, -0.01, cz);
+                            addEdgeOutline(rimW);
+                            this.registerMesh(rimW, false);
+                        }
+                        if (!isSolid(r, c + 1)) {
+                            const rimE = new THREE.Mesh(new THREE.BoxGeometry(rimT, rimH, cellW + 0.02), woodTrimMat);
+                            rimE.position.set(cx + cellW * 0.5 - rimT * 0.45, -0.01, cz);
+                            addEdgeOutline(rimE);
+                            this.registerMesh(rimE, false);
+                        }
+                    }
+                }
+            } else if (this.type === 'ramp') {
+                const colW = GRID_SIZE / 2;
+                for (let c = 0; c < 2; c++) {
+                    const topActive = this.tiles[c];
+                    const botActive = this.tiles[c + 2];
+                    if (!topActive && !botActive) continue;
+
+                    const cx = (c - 0.5) * colW;
+                    let zStart = halfW;
+                    let zEnd = -halfW;
+                    if (topActive && !botActive) {
+                        zStart = 0;
+                        zEnd = -halfW;
+                    } else if (!topActive && botActive) {
+                        zStart = halfW;
+                        zEnd = 0;
+                    }
+
+                    const mesh = createRampSlopeMesh(colW, zStart, zEnd, placedBuildMat, true);
+                    mesh.position.x = cx;
+                    addEdgeOutline(mesh);
+                    this.registerMesh(mesh, true);
+                }
+            } else if (this.type === 'cone') {
+                const geo = buildConeGeometryFromTiles(this.tiles);
+                const mesh = new THREE.Mesh(geo, placedBuildMat);
+                addEdgeOutline(mesh);
+                this.registerMesh(mesh, true);
+
+                // Dynamic hip-rafter beams & base beams following edited corner heights
+                const yNW = this.tiles[0] ? 0 : CONE_HEIGHT;
+                const yNE = this.tiles[1] ? 0 : CONE_HEIGHT;
+                const ySW = this.tiles[2] ? 0 : CONE_HEIGHT;
+                const ySE = this.tiles[3] ? 0 : CONE_HEIGHT;
+
+                const nw = new THREE.Vector3(-halfW, yNW + 0.03, -halfW);
+                const ne = new THREE.Vector3( halfW, yNE + 0.03, -halfW);
+                const sw = new THREE.Vector3(-halfW, ySW + 0.03,  halfW);
+                const se = new THREE.Vector3( halfW, ySE + 0.03,  halfW);
+                const apex = new THREE.Vector3(0, CONE_HEIGHT + 0.04, 0);
+
+                const rafters = [
+                    createBeamBetween(nw, apex, 0.09, woodTrimMat),
+                    createBeamBetween(ne, apex, 0.09, woodTrimMat),
+                    createBeamBetween(sw, apex, 0.09, woodTrimMat),
+                    createBeamBetween(se, apex, 0.09, woodTrimMat),
+                    createBeamBetween(nw, ne, 0.095, woodTrimMat),
+                    createBeamBetween(ne, se, 0.095, woodTrimMat),
+                    createBeamBetween(se, sw, 0.095, woodTrimMat),
+                    createBeamBetween(sw, nw, 0.095, woodTrimMat)
+                ];
+
+                for (const beam of rafters) {
+                    if (beam) this.registerMesh(beam, false);
+                }
+            }
+        }
+
+        dispose() {
+            while (this.group.children.length > 0) {
+                const child = this.group.children[0];
+                this.group.remove(child);
+                child.traverse(n => {
+                    if (n.geometry) n.geometry.dispose();
+                });
+            }
+            scene.remove(this.group);
+        }
+    }
+
+    // Holographic Blueprint Preview Mesh
+    const previewGroup = new THREE.Group();
+    previewGroup.visible = false;
+    scene.add(previewGroup);
+    let currentPreviewType = null;
+
+    function rebuildPreviewMesh(type) {
+        if (currentPreviewType === type) return;
+        currentPreviewType = type;
+
+        while (previewGroup.children.length > 0) {
+            const c = previewGroup.children[0];
+            previewGroup.remove(c);
+            c.traverse(n => {
+                if (n.geometry) n.geometry.dispose();
+            });
+        }
+
+        if (type === 'wall') {
+            const mesh = new THREE.Mesh(new THREE.BoxGeometry(GRID_SIZE, WALL_HEIGHT, 0.14), previewValidMat);
+            mesh.position.y = WALL_HEIGHT / 2;
+            const edges = new THREE.LineSegments(new THREE.EdgesGeometry(mesh.geometry), previewValidEdgeMat);
+            mesh.add(edges);
+            previewGroup.add(mesh);
+        } else if (type === 'floor') {
+            const mesh = new THREE.Mesh(new THREE.BoxGeometry(GRID_SIZE, 0.14, GRID_SIZE), previewValidMat);
+            const edges = new THREE.LineSegments(new THREE.EdgesGeometry(mesh.geometry), previewValidEdgeMat);
+            mesh.add(edges);
+            previewGroup.add(mesh);
+        } else if (type === 'ramp') {
+            const halfW = GRID_SIZE / 2;
+            const mesh = createRampSlopeMesh(GRID_SIZE, halfW, -halfW, previewValidMat, false);
+            const edges = new THREE.LineSegments(new THREE.EdgesGeometry(mesh.geometry), previewValidEdgeMat);
+            mesh.add(edges);
+
+            // Directional step guide lines on ramp blueprint so upward slope is immediately clear
+            for (let s = 1; s <= 4; s++) {
+                const t = s / 5;
+                const sy = t * WALL_HEIGHT + 0.17;
+                const sz = THREE.MathUtils.lerp(halfW, -halfW, t);
+                const stepBar = new THREE.Mesh(new THREE.BoxGeometry(GRID_SIZE * 0.82, 0.03, 0.06), previewValidMat);
+                stepBar.position.set(0, sy, sz);
+                mesh.add(stepBar);
+            }
+            previewGroup.add(mesh);
+        } else if (type === 'cone') {
+            const geo = buildConeGeometryFromTiles([true, true, true, true]);
+            const mesh = new THREE.Mesh(geo, previewValidMat);
+            const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geo), previewValidEdgeMat);
+            mesh.add(edges);
+            previewGroup.add(mesh);
+        }
+    }
+
+    function setPreviewValidity(isValid) {
+        const targetMat = isValid ? previewValidMat : previewInvalidMat;
+        const targetEdgeMat = isValid ? previewValidEdgeMat : previewInvalidEdgeMat;
+        previewGroup.traverse(child => {
+            if (child.isMesh && child.material !== targetMat) {
+                child.material = targetMat;
+            } else if (child.isLineSegments && child.material !== targetEdgeMat) {
+                child.material = targetEdgeMat;
+            }
+        });
+    }
+
+    // Structural connectivity validation: prevents floating builds in pure air
+    function getPieceGeometryInfo(type, pos, rotIndex) {
+        const halfW = GRID_SIZE / 2;
+        const H = WALL_HEIGHT;
+        const angle = rotIndex * (Math.PI / 2);
+        const yAxis = new THREE.Vector3(0, 1, 0);
+        const toWorld = (lx, ly, lz) => {
+            return new THREE.Vector3(lx, ly, lz).applyAxisAngle(yAxis, angle).add(pos);
+        };
+
+        const segments = [];
+        const vertices = [];
+
+        if (type === 'wall') {
+            const bl = toWorld(-halfW, 0, 0);
+            const br = toWorld(halfW, 0, 0);
+            const tl = toWorld(-halfW, H, 0);
+            const tr = toWorld(halfW, H, 0);
+            vertices.push(bl, br, tl, tr);
+            segments.push([bl, br], [tl, tr], [bl, tl], [br, tr]);
+        } else if (type === 'floor' || type === 'cone') {
+            const nw = toWorld(-halfW, 0, -halfW);
+            const ne = toWorld(halfW, 0, -halfW);
+            const sw = toWorld(-halfW, 0, halfW);
+            const se = toWorld(halfW, 0, halfW);
+            vertices.push(nw, ne, sw, se);
+            segments.push([nw, ne], [ne, se], [se, sw], [sw, nw]);
+        } else if (type === 'ramp') {
+            const bl = toWorld(-halfW, 0, halfW);
+            const br = toWorld(halfW, 0, halfW);
+            const tl = toWorld(-halfW, H, -halfW);
+            const tr = toWorld(halfW, H, -halfW);
+            vertices.push(bl, br, tl, tr);
+            segments.push([bl, br], [tl, tr], [bl, tl], [br, tr]);
+        }
+
+        return { type, pos, segments, vertices };
+    }
+
+    function pointsMatch(p1, p2) {
+        return p1.distanceToSquared(p2) < 0.025;
+    }
+
+    function segmentsMatch(seg1, seg2) {
+        return (pointsMatch(seg1[0], seg2[0]) && pointsMatch(seg1[1], seg2[1])) ||
+               (pointsMatch(seg1[0], seg2[1]) && pointsMatch(seg1[1], seg2[0]));
+    }
+
+    function segmentEndpointsOnVertices(seg, verts) {
+        const has0 = verts.some(v => pointsMatch(seg[0], v));
+        const has1 = verts.some(v => pointsMatch(seg[1], v));
+        return has0 && has1;
+    }
+
+    function arePiecesConnected(a, b) {
+        // Shared edge (Wall-Wall, Wall-Floor, Floor-Floor, Ramp-Floor, Ramp-Wall, Ramp-Ramp)
+        for (const sa of a.segments) {
+            for (const sb of b.segments) {
+                if (segmentsMatch(sa, sb)) return true;
+            }
+        }
+
+        // Sloped edge endpoints touching corners of adjacent piece (e.g., Ramp sloped edge on Side Wall)
+        for (const sa of a.segments) {
+            if (segmentEndpointsOnVertices(sa, b.vertices)) return true;
+        }
+        for (const sb of b.segments) {
+            if (segmentEndpointsOnVertices(sb, a.vertices)) return true;
+        }
+
+        // Cone apex supporting a structure directly one level above it
+        const dx = Math.abs(a.pos.x - b.pos.x);
+        const dz = Math.abs(a.pos.z - b.pos.z);
+        if (dx < 0.15 && dz < 0.15) {
+            if (b.type === 'cone' && Math.abs((a.pos.y - b.pos.y) - WALL_HEIGHT) < 0.15) return true;
+            if (a.type === 'cone' && Math.abs((b.pos.y - a.pos.y) - WALL_HEIGHT) < 0.15) return true;
+        }
+
+        return false;
+    }
+
+    function isBuildSupported(type, pos, rotIndex) {
+        if (pos.y <= 0.05) return true;
+
+        const candidateInfo = getPieceGeometryInfo(type, pos, rotIndex);
+        const maxCheckDistSq = (GRID_SIZE * 1.75) ** 2;
+
+        for (const piece of placedBuilds) {
+            if (piece.position.distanceToSquared(pos) > maxCheckDistSq) continue;
+            const existingInfo = getPieceGeometryInfo(piece.type, piece.position, piece.rotIndex);
+            if (arePiecesConnected(candidateInfo, existingInfo)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // =========================================================================
+    // 5. WORLD BUILD STORAGE, SNAPPING & PLACEMENT
+    // =========================================================================
+    const placedBuilds = [];
+    const buildMap = new Map();
+    const buildOcclusionRaycaster = new THREE.Raycaster();
+
+    function getCellKey(type, x, y, z, rotIndex) {
+        const rx = Math.round(x * 10);
+        const ry = Math.round(y * 10);
+        const rz = Math.round(z * 10);
+        let normRot = rotIndex;
+        if (type === 'wall') normRot = rotIndex % 2;
+        if (type === 'floor' || type === 'cone') normRot = 0;
+        return `${type}_${rx}_${ry}_${rz}_${normRot}`;
+    }
+
+    function isWithinBuildProximity(type, pos) {
+        const dx = pos.x - playerState.pos.x;
+        const dz = pos.z - playerState.pos.z;
+        const horizDist = Math.hypot(dx, dz);
+        const maxHorizDist = type === 'wall' ? GRID_SIZE * 1.18 : GRID_SIZE * 1.28;
+        if (horizDist > maxHorizDist) return false;
+
+        // Prevent building 2+ floors above or below the player
+        const dy = pos.y - playerState.pos.y;
+        if (dy > WALL_HEIGHT * 1.15 || dy < -WALL_HEIGHT * 1.15) return false;
+
+        return true;
+    }
+
+    function canPlaceBuild(type, pos, rotIndex) {
+        if (!isWithinBuildProximity(type, pos)) return false;
+        const key = getCellKey(type, pos.x, pos.y, pos.z, rotIndex);
+        if (buildMap.has(key)) return false;
+        return isBuildSupported(type, pos, rotIndex);
+    }
+
+    function computeBuildSnap(mode, yaw, pitch) {
+        const normYaw = ((yaw % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+        const rotIndex = Math.round(normYaw / (Math.PI / 2)) % 4;
+
+        const lookDir = new THREE.Vector3(
+            -Math.sin(yaw) * Math.cos(pitch),
+            Math.sin(pitch),
+            -Math.cos(yaw) * Math.cos(pitch)
+        ).normalize();
+
+        const origin = new THREE.Vector3(
+            playerState.pos.x,
+            playerState.pos.y + 1.45,
+            playerState.pos.z
+        );
+
+        let reach = mode === 'wall' ? 3.85 : 3.65;
+
+        // Occlude build target ray against existing solid structures so you cannot build through walls onto the ground
+        if (placedBuilds.length > 0) {
+            const solidMeshes = [];
+            for (const b of placedBuilds) {
+                for (const m of b.solidMeshes) solidMeshes.push(m);
+            }
+            buildOcclusionRaycaster.set(origin, lookDir);
+            buildOcclusionRaycaster.far = reach;
+            const hits = buildOcclusionRaycaster.intersectObjects(solidMeshes, false);
+            if (hits.length > 0) {
+                reach = Math.max(0.45, hits[0].distance - 0.25);
+            }
+        }
+
+        const target = origin.clone().addScaledVector(lookDir, reach);
+
+        const playerGx = Math.round(playerState.pos.x / GRID_SIZE);
+        const playerGz = Math.round(playerState.pos.z / GRID_SIZE);
+        const playerLevel = Math.max(0, Math.floor((playerState.pos.y + 0.35) / WALL_HEIGHT));
+
+        const rawGx = Math.round(target.x / GRID_SIZE);
+        const rawGz = Math.round(target.z / GRID_SIZE);
+        const gx = THREE.MathUtils.clamp(rawGx, playerGx - 1, playerGx + 1);
+        const gz = THREE.MathUtils.clamp(rawGz, playerGz - 1, playerGz + 1);
+
+        const rawLevel = Math.max(0, Math.round((target.y - WALL_HEIGHT * 0.35) / WALL_HEIGHT));
+        const clampedLevel = THREE.MathUtils.clamp(rawLevel, Math.max(0, playerLevel - 1), playerLevel + 1);
+        const snapY = clampedLevel * WALL_HEIGHT;
+
+        if (mode === 'wall') {
+            if (rotIndex === 0 || rotIndex === 2) {
+                const rawEdgeZ = Math.round((target.z + GRID_SIZE / 2) / GRID_SIZE) * GRID_SIZE - GRID_SIZE / 2;
+                const minEdgeZ = playerGz * GRID_SIZE - GRID_SIZE * 1.5;
+                const maxEdgeZ = playerGz * GRID_SIZE + GRID_SIZE * 1.5;
+                const edgeZ = THREE.MathUtils.clamp(rawEdgeZ, minEdgeZ, maxEdgeZ);
+                return { pos: new THREE.Vector3(gx * GRID_SIZE, snapY, edgeZ), rotIndex };
+            } else {
+                const rawEdgeX = Math.round((target.x + GRID_SIZE / 2) / GRID_SIZE) * GRID_SIZE - GRID_SIZE / 2;
+                const minEdgeX = playerGx * GRID_SIZE - GRID_SIZE * 1.5;
+                const maxEdgeX = playerGx * GRID_SIZE + GRID_SIZE * 1.5;
+                const edgeX = THREE.MathUtils.clamp(rawEdgeX, minEdgeX, maxEdgeX);
+                return { pos: new THREE.Vector3(edgeX, snapY, gz * GRID_SIZE), rotIndex };
+            }
+        } else {
+            return {
+                pos: new THREE.Vector3(gx * GRID_SIZE, snapY, gz * GRID_SIZE),
+                rotIndex
+            };
+        }
+    }
+
+    function tryPlaceBuild() {
+        if (gameState.mode === 'combat' || editSession.active || !previewGroup.visible) return;
+
+        const snap = computeBuildSnap(gameState.mode, gameState.yaw, gameState.pitch);
+        if (!canPlaceBuild(gameState.mode, snap.pos, snap.rotIndex)) return;
+
+        const key = getCellKey(gameState.mode, snap.pos.x, snap.pos.y, snap.pos.z, snap.rotIndex);
+        const piece = new BuildPiece(gameState.mode, snap.pos, snap.rotIndex);
+        placedBuilds.push(piece);
+        buildMap.set(key, piece);
+        SoundFX.buildPlace();
+        document.getElementById('hud-builds').textContent = placedBuilds.length;
+        syncBuildUpsert(piece);
+    }
+
+    function clearAllBuilds(skipNetworkSync = false) {
+        if (editSession.active) cancelEdit();
+        clearWeakPoint();
+        const idsToDelete = placedBuilds.map(p => p.id);
+        while (placedBuilds.length > 0) {
+            const piece = placedBuilds.pop();
+            piece.dispose();
+        }
+        buildMap.clear();
+        document.getElementById('hud-builds').textContent = '0';
+        document.getElementById('target-hp-hud').classList.add('hidden');
+        if (!skipNetworkSync) {
+            for (const bid of idsToDelete) {
+                syncBuildDelete(bid);
+            }
+        }
+    }
+    function removeSinglePiece(piece, skipNetworkSync = false) {
+        if (editSession.active && editSession.piece === piece) {
+            cancelEdit();
+        }
+        if (pickaxeState.weakPointPiece === piece) {
+            clearWeakPoint();
+        }
+        const idx = placedBuilds.indexOf(piece);
+        if (idx !== -1) {
+            placedBuilds.splice(idx, 1);
+        }
+        const key = getCellKey(piece.type, piece.position.x, piece.position.y, piece.position.z, piece.rotIndex);
+        if (buildMap.get(key) === piece) {
+            buildMap.delete(key);
+        }
+        spawnWoodParticles(piece.position.clone().add(new THREE.Vector3(0, piece.type === 'wall' ? 1.5 : 0.4, 0)), 14);
+        const deletedId = piece.id;
+        piece.dispose();
+        if (!skipNetworkSync) {
+            syncBuildDelete(deletedId);
+        }
+    }
+
+    // =========================================================================
+    // 6. FAST GRID EDITING & PICKAXE HARVESTING SYSTEM
+    // =========================================================================
+    const editSession = {
+        active: false,
+        piece: null,
+        tempTiles: [],
+        startTime: 0,
+        isDragging: false,
+        dragTargetState: false,
+        gridGroup: new THREE.Group(),
+        tileMeshes: []
+    };
+    scene.add(editSession.gridGroup);
+
+    const editRaycaster = new THREE.Raycaster();
+    const editTileSolidMat = new THREE.MeshBasicMaterial({
+        color: 0x38bdf8,
+        transparent: true,
+        opacity: 0.45,
+        side: THREE.DoubleSide,
+        depthTest: false
+    });
+    const editTileCutMat = new THREE.MeshBasicMaterial({
+        color: 0x0f172a,
+        transparent: true,
+        opacity: 0.25,
+        side: THREE.DoubleSide,
+        depthTest: false
+    });
+    const editTileEdgeMat = new THREE.LineBasicMaterial({
+        color: 0xe0f2fe,
+        depthTest: false
+    });
+
+    function findEditableTarget() {
+        if (placedBuilds.length === 0) return null;
+        const solidMeshes = [];
+        for (const b of placedBuilds) {
+            for (const m of b.solidMeshes) solidMeshes.push(m);
+        }
+        editRaycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
+        editRaycaster.far = 7.5;
+        const hits = editRaycaster.intersectObjects(solidMeshes, false);
+        if (hits.length > 0 && hits[0].object.userData.buildPiece) {
+            return hits[0].object.userData.buildPiece;
+        }
+        return null;
+    }
+
+    function buildEditOverlayForPiece(piece) {
+        while (editSession.gridGroup.children.length > 0) {
+            const c = editSession.gridGroup.children[0];
+            editSession.gridGroup.remove(c);
+            if (c.geometry) c.geometry.dispose();
+        }
+        editSession.tileMeshes = [];
+
+        editSession.gridGroup.position.copy(piece.position);
+        editSession.gridGroup.rotation.y = piece.rotIndex * (Math.PI / 2);
+
+        const cols = piece.gridCols;
+        const rows = piece.gridRows;
+
+        if (piece.type === 'wall') {
+            const cellW = (GRID_SIZE / 3) * 0.88;
+            const cellH = (WALL_HEIGHT / 3) * 0.88;
+            const stepX = GRID_SIZE / 3;
+            const stepY = WALL_HEIGHT / 3;
+
+            for (let r = 0; r < rows; r++) {
+                for (let c = 0; c < cols; c++) {
+                    const idx = r * cols + c;
+                    const geo = new THREE.PlaneGeometry(cellW, cellH);
+                    const mesh = new THREE.Mesh(geo, editSession.tempTiles[idx] ? editTileSolidMat : editTileCutMat);
+                    mesh.position.set((c - 1) * stepX, WALL_HEIGHT - (r + 0.5) * stepY, 0);
+                    mesh.renderOrder = 10;
+                    mesh.userData.tileIndex = idx;
+                    const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geo), editTileEdgeMat);
+                    mesh.add(edges);
+                    editSession.gridGroup.add(mesh);
+                    editSession.tileMeshes.push(mesh);
+                }
+            }
+        } else {
+            const cellW = (GRID_SIZE / 2) * 0.88;
+            const step = GRID_SIZE / 2;
+            const yHeight = piece.type === 'ramp' ? WALL_HEIGHT * 0.5 : (piece.type === 'cone' ? CONE_HEIGHT * 0.45 : 0.14);
+
+            for (let r = 0; r < rows; r++) {
+                for (let c = 0; c < cols; c++) {
+                    const idx = r * cols + c;
+                    const geo = new THREE.PlaneGeometry(cellW, cellW);
+                    const mesh = new THREE.Mesh(geo, editSession.tempTiles[idx] ? editTileSolidMat : editTileCutMat);
+                    mesh.rotation.x = -Math.PI / 2;
+                    mesh.position.set((c - 0.5) * step, yHeight, (r - 0.5) * step);
+                    mesh.renderOrder = 10;
+                    mesh.userData.tileIndex = idx;
+                    const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geo), editTileEdgeMat);
+                    mesh.add(edges);
+                    editSession.gridGroup.add(mesh);
+                    editSession.tileMeshes.push(mesh);
+                }
+            }
+        }
+    }
+
+    function updateEditGridVisuals() {
+        for (const mesh of editSession.tileMeshes) {
+            const idx = mesh.userData.tileIndex;
+            mesh.material = editSession.tempTiles[idx] ? editTileSolidMat : editTileCutMat;
+        }
+    }
+
+    function getHoveredEditTileIndex() {
+        if (!editSession.active) return -1;
+        editRaycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
+        editRaycaster.far = 10.0;
+        const hits = editRaycaster.intersectObjects(editSession.tileMeshes, false);
+        if (hits.length > 0 && typeof hits[0].object.userData.tileIndex === 'number') {
+            return hits[0].object.userData.tileIndex;
+        }
+        return -1;
+    }
+
+    function enterEditMode() {
+        const target = findEditableTarget();
+        if (!target) return;
+
+        editSession.active = true;
+        editSession.piece = target;
+        editSession.tempTiles = [...target.tiles];
+        editSession.startTime = performance.now();
+        editSession.isDragging = false;
+
+        buildEditOverlayForPiece(target);
+        document.getElementById('edit-banner').classList.remove('hidden');
+        updateCrosshair();
+    }
+
+    function resetCurrentEdit() {
+        if (!editSession.active) return;
+        editSession.tempTiles.fill(true);
+        updateEditGridVisuals();
+    }
+
+    function confirmEdit() {
+        if (!editSession.active || !editSession.piece) return;
+
+        const hasAtLeastOneSolid = editSession.tempTiles.some(v => v === true);
+        if (hasAtLeastOneSolid) {
+            editSession.piece.tiles = [...editSession.tempTiles];
+            editSession.piece.rebuildGeometry();
+            syncBuildUpsert(editSession.piece);
+        }
+
+        const elapsed = Math.max(1, Math.round(performance.now() - editSession.startTime));
+        document.getElementById('hud-edit-time').textContent = `${elapsed} ms`;
+
+        cancelEdit();
+    }
+
+    function cancelEdit() {
+        editSession.active = false;
+        editSession.piece = null;
+        editSession.isDragging = false;
+        while (editSession.gridGroup.children.length > 0) {
+            const c = editSession.gridGroup.children[0];
+            editSession.gridGroup.remove(c);
+            if (c.geometry) c.geometry.dispose();
+        }
+        editSession.tileMeshes = [];
+        document.getElementById('edit-banner').classList.add('hidden');
+        updateCrosshair();
+    }
+
+    // Pickaxe Harvesting, Weak Points & Structural Collapse
+    const pickaxeState = {
+        lastSwingTime: 0,
+        swingCooldown: 420,
+        weakPointPiece: null,
+        weakPointWorldPos: new THREE.Vector3(),
+        weakPointMesh: null,
+        particles: []
+    };
+
+    const wpGroup = new THREE.Group();
+    const wpOuter = new THREE.Mesh(
+        new THREE.RingGeometry(0.24, 0.34, 24),
+        new THREE.MeshBasicMaterial({ color: 0x38bdf8, side: THREE.DoubleSide, transparent: true, opacity: 0.9, depthTest: false })
+    );
+    const wpInner = new THREE.Mesh(
+        new THREE.CircleGeometry(0.11, 20),
+        new THREE.MeshBasicMaterial({ color: 0xe0f2fe, side: THREE.DoubleSide, transparent: true, opacity: 0.95, depthTest: false })
+    );
+    wpGroup.add(wpOuter, wpInner);
+    wpGroup.visible = false;
+    wpGroup.renderOrder = 12;
+    scene.add(wpGroup);
+    pickaxeState.weakPointMesh = wpGroup;
+
+    function clearWeakPoint() {
+        pickaxeState.weakPointPiece = null;
+        pickaxeState.weakPointMesh.visible = false;
+    }
+
+    function positionWeakPointOnPiece(piece, hitPoint, hitNormal) {
+        pickaxeState.weakPointPiece = piece;
+        const offset = new THREE.Vector3(
+            (Math.random() - 0.5) * 0.95,
+            (Math.random() - 0.5) * 0.75,
+            (Math.random() - 0.5) * 0.95
+        );
+        const targetPos = hitPoint.clone().add(offset);
+        targetPos.y = Math.max(piece.position.y + 0.35, Math.min(piece.position.y + WALL_HEIGHT - 0.35, targetPos.y));
+
+        pickaxeState.weakPointWorldPos.copy(targetPos);
+        pickaxeState.weakPointMesh.position.copy(targetPos).addScaledVector(hitNormal, 0.06);
+        pickaxeState.weakPointMesh.lookAt(targetPos.clone().add(hitNormal));
+        pickaxeState.weakPointMesh.visible = true;
+    }
+
+    const particleGeo = new THREE.BoxGeometry(0.11, 0.05, 0.04);
+    const particleMat = new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.7 });
+
+    function spawnWoodParticles(origin, count = 8) {
+        for (let i = 0; i < count; i++) {
+            const m = new THREE.Mesh(particleGeo, particleMat);
+            m.position.copy(origin);
+            m.rotation.set(Math.random() * 6, Math.random() * 6, Math.random() * 6);
+            scene.add(m);
+            pickaxeState.particles.push({
+                mesh: m,
+                vel: new THREE.Vector3(
+                    (Math.random() - 0.5) * 5.2,
+                    1.8 + Math.random() * 3.8,
+                    (Math.random() - 0.5) * 5.2
+                ),
+                rotVel: new THREE.Vector3(
+                    (Math.random() - 0.5) * 12,
+                    (Math.random() - 0.5) * 12,
+                    (Math.random() - 0.5) * 12
+                ),
+                life: 0.55 + Math.random() * 0.25
+            });
+        }
+    }
+
+    function updateParticles(dt) {
+        for (let i = pickaxeState.particles.length - 1; i >= 0; i--) {
+            const p = pickaxeState.particles[i];
+            p.life -= dt;
+            if (p.life <= 0) {
+                scene.remove(p.mesh);
+                pickaxeState.particles.splice(i, 1);
+                continue;
+            }
+            p.vel.y -= 14 * dt;
+            p.mesh.position.addScaledVector(p.vel, dt);
+            p.mesh.rotation.x += p.rotVel.x * dt;
+            p.mesh.rotation.y += p.rotVel.y * dt;
+            p.mesh.rotation.z += p.rotVel.z * dt;
+            const scale = Math.min(1, p.life * 3);
+            p.mesh.scale.set(scale, scale, scale);
+        }
+    }
+
+    const damageNumbersLayer = document.getElementById('damage-numbers');
+
+    function spawnDamageNumber(worldPos, amount, isCrit) {
+        const proj = worldPos.clone().project(camera);
+        if (proj.z >= 1) return;
+        const sx = (proj.x * 0.5 + 0.5) * window.innerWidth;
+        const sy = (-proj.y * 0.5 + 0.5) * window.innerHeight;
+
+        const el = document.createElement('div');
+        el.textContent = amount;
+        el.className = 'fixed font-black pointer-events-none select-none transition-all duration-500 ' +
+            (isCrit ? 'text-2xl text-sky-300 drop-shadow-[0_2px_6px_rgba(14,165,233,0.9)]' : 'text-lg text-amber-300 drop-shadow-[0_2px_4px_rgba(0,0,0,0.85)]');
+        el.style.left = `${sx + (Math.random() - 0.5) * 24}px`;
+        el.style.top = `${sy - 10}px`;
+        damageNumbersLayer.appendChild(el);
+
+        requestAnimationFrame(() => {
+            el.style.transform = 'translateY(-44px) scale(1.1)';
+            el.style.opacity = '0';
+        });
+        setTimeout(() => {
+            if (el.parentNode) el.parentNode.removeChild(el);
+        }, 520);
+    }
+
+    function collapseUnsupportedBuilds() {
+        let collapsedAny = true;
+        while (collapsedAny) {
+            collapsedAny = false;
+            for (let i = placedBuilds.length - 1; i >= 0; i--) {
+                const piece = placedBuilds[i];
+                if (!isBuildSupported(piece.type, piece.position, piece.rotIndex)) {
+                    removeSinglePiece(piece, false);
+                    collapsedAny = true;
+                }
+            }
+        }
+    }
+
+    const pickaxeRaycaster = new THREE.Raycaster();
+
+    function swingPickaxe() {
+        const now = performance.now();
+        if (now - pickaxeState.lastSwingTime < pickaxeState.swingCooldown) return;
+        pickaxeState.lastSwingTime = now;
+
+        player.triggerSwing();
+        SoundFX.swing();
+
+        if (placedBuilds.length === 0) return;
+
+        const solidMeshes = [];
+        for (const b of placedBuilds) {
+            for (const m of b.solidMeshes) solidMeshes.push(m);
+        }
+
+        pickaxeRaycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
+        pickaxeRaycaster.far = 5.4;
+        const hits = pickaxeRaycaster.intersectObjects(solidMeshes, false);
+        if (hits.length === 0) return;
+
+        const hit = hits[0];
+        const piece = hit.object.userData.buildPiece;
+        if (!piece) return;
+
+        const isCrit = pickaxeState.weakPointMesh.visible &&
+            pickaxeState.weakPointPiece === piece &&
+            hit.point.distanceTo(pickaxeState.weakPointWorldPos) < 0.55;
+
+        const damage = isCrit ? 100 : 50;
+        piece.hp = Math.max(0, piece.hp - damage);
+        piece.hitPulse = 1.0;
+
+        SoundFX.woodHit(isCrit);
+        spawnWoodParticles(hit.point, isCrit ? 12 : 6);
+        spawnDamageNumber(hit.point, damage, isCrit);
+
+        const normal = hit.face
+            ? hit.face.normal.clone().transformDirection(hit.object.matrixWorld).normalize()
+            : new THREE.Vector3(0, 1, 0);
+
+        if (piece.hp <= 0) {
+            SoundFX.buildBreak();
+            removeSinglePiece(piece);
+            collapseUnsupportedBuilds();
+            document.getElementById('hud-builds').textContent = placedBuilds.length;
+        } else {
+            positionWeakPointOnPiece(piece, hit.point, normal);
+            syncBuildUpsert(piece);
+        }
+    }
+
+    function updateTargetHpHud() {
+        const hud = document.getElementById('target-hp-hud');
+        if (placedBuilds.length === 0) {
+            hud.classList.add('hidden');
+            return;
+        }
+
+        const solidMeshes = [];
+        for (const b of placedBuilds) {
+            for (const m of b.solidMeshes) solidMeshes.push(m);
+        }
+
+        pickaxeRaycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
+        pickaxeRaycaster.far = 5.6;
+        const hits = pickaxeRaycaster.intersectObjects(solidMeshes, false);
+        if (hits.length === 0 || !hits[0].object.userData.buildPiece) {
+            hud.classList.add('hidden');
+            return;
+        }
+
+        const piece = hits[0].object.userData.buildPiece;
+        document.getElementById('target-hp-label').textContent = `WOOD ${piece.type.toUpperCase()}`;
+        document.getElementById('target-hp-val').textContent = `${piece.hp} / ${piece.maxHp}`;
+        const pct = Math.max(0, Math.min(100, (piece.hp / piece.maxHp) * 100));
+        const bar = document.getElementById('target-hp-bar');
+        bar.style.width = `${pct}%`;
+        bar.className = 'h-full transition-all duration-75 ' + (pct > 50 ? 'bg-emerald-400' : (pct > 25 ? 'bg-amber-400' : 'bg-rose-500'));
+        hud.classList.remove('hidden');
+    }
+
+    // =========================================================================
+    // 7. PLAYER PHYSICS, WALKABLE RAMPS/CONES & THIRD-PERSON CAMERA
+    // =========================================================================
+    const PLAYER_RADIUS = 0.42;
+    const PLAYER_HEIGHT = 1.80;
+    const GRAVITY = -26.0;
+    const JUMP_VEL = 9.4;
+    const WALK_SPEED = 6.2;
+    const SPRINT_SPEED = 9.2;
+
+    const playerState = {
+        pos: new THREE.Vector3(0, 0, 6),
+        velY: 0,
+        isGrounded: true,
+        facingYaw: 0
+    };
+
+    const gameState = {
+        mode: 'combat', // 'combat' | 'wall' | 'floor' | 'ramp' | 'cone'
+        locked: false,
+        yaw: 0,
+        pitch: -0.15,
+        isMouseDown: false,
+        lastBuildTime: 0,
+        keysPressed: new Set(),
+        swingNonce: 0
+    };
+
+    // =========================================================================
+    // 7B. ONLINE MULTIPLAYER (FIRESTORE REAL-TIME SYNC & REMOTE AVATARS)
+    // =========================================================================
+    const mpState = {
+        db: null,
+        auth: null,
+        user: null,
+        userId: null,
+        sessionId: crypto.randomUUID(),
+        appId: typeof __app_id !== 'undefined' ? __app_id : 'default-app-id',
+        roomCode: 'LOBBY1',
+        playerName: 'Builder_' + Math.floor(100 + Math.random() * 900),
+        accentColor: '#38bdf8',
+        lastBroadcastTime: 0,
+        lastSentPayloadKey: '',
+        unsubPlayers: null,
+        unsubBuilds: null,
+        remotePlayers: new Map()
+    };
+
+    const nametagLayer = document.getElementById('remote-nametags');
+
+    function sanitizeRoomCode(raw) {
+        const cleaned = (raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
+        return cleaned || 'LOBBY1';
+    }
+
+    function generatePrivateRoomCode() {
+        const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+        let code = 'FN';
+        for (let i = 0; i < 4; i++) {
+            code += chars[Math.floor(Math.random() * chars.length)];
+        }
+        return code;
+    }
+
+    function updateMultiplayerHud() {
+        const totalOnline = 1 + mpState.remotePlayers.size;
+        document.getElementById('hud-room-code').textContent = mpState.roomCode;
+        document.getElementById('hud-player-count').textContent = `${totalOnline} Online`;
+        document.getElementById('mp-current-room').textContent = mpState.roomCode;
+        document.getElementById('mp-roster-count').textContent = `${totalOnline} Active`;
+
+        const listEl = document.getElementById('mp-player-list');
+        if (!listEl) return;
+        listEl.innerHTML = '';
+
+        // Local player row
+        const selfRow = document.createElement('div');
+        selfRow.className = 'flex items-center justify-between bg-slate-900/90 px-3 py-2 rounded-lg border border-sky-500/40 text-xs';
+        selfRow.innerHTML = `
+            <div class="flex items-center gap-2">
+                <span class="w-2.5 h-2.5 rounded-full" style="background:${mpState.accentColor}"></span>
+                <span class="font-bold text-white">${escapeHtml(mpState.playerName)} <span class="text-sky-400">(You)</span></span>
+            </div>
+            <span class="text-[10px] font-bold uppercase text-emerald-400">Host/Active</span>
+        `;
+        listEl.appendChild(selfRow);
+
+        // Remote players rows
+        mpState.remotePlayers.forEach(rp => {
+            const row = document.createElement('div');
+            row.className = 'flex items-center justify-between bg-slate-900/60 px-3 py-2 rounded-lg border border-slate-700/60 text-xs';
+            row.innerHTML = `
+                <div class="flex items-center gap-2">
+                    <span class="w-2.5 h-2.5 rounded-full" style="background:${escapeHtml(rp.accentColor)}"></span>
+                    <span class="font-bold text-slate-100">${escapeHtml(rp.name)}</span>
+                </div>
+                <span class="text-[10px] font-bold uppercase text-slate-400">${escapeHtml(rp.mode)}</span>
+            `;
+            listEl.appendChild(row);
+        });
+    }
+
+    function escapeHtml(str) {
+        return String(str || '').replace(/[&<>"']/g, s => ({
+            '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+        }[s]));
+    }
+
+    function removeRemotePlayer(uid) {
+        const rp = mpState.remotePlayers.get(uid);
+        if (!rp) return;
+        rp.avatar.dispose();
+        if (rp.nametagEl && rp.nametagEl.parentNode) {
+            rp.nametagEl.parentNode.removeChild(rp.nametagEl);
+        }
+        mpState.remotePlayers.delete(uid);
+    }
+
+    function clearAllRemotePlayers() {
+        for (const uid of Array.from(mpState.remotePlayers.keys())) {
+            removeRemotePlayer(uid);
+        }
+    }
+
+    function syncBuildUpsert(piece) {
+        if (!mpState.db || !mpState.user) return;
+        const docId = `${mpState.roomCode}_${piece.id}`;
+        const ref = doc(mpState.db, 'artifacts', mpState.appId, 'public', 'data', 'fn_builds', docId);
+        setDoc(ref, {
+            roomCode: mpState.roomCode,
+            buildId: piece.id,
+            type: piece.type,
+            x: piece.position.x,
+            y: piece.position.y,
+            z: piece.position.z,
+            rotIndex: piece.rotIndex,
+            tiles: [...piece.tiles],
+            hp: piece.hp,
+            maxHp: piece.maxHp,
+            updatedBy: mpState.userId,
+            updatedAt: Date.now()
+        }).catch(() => {});
+    }
+
+    function syncBuildDelete(buildId) {
+        if (!mpState.db || !mpState.user || !buildId) return;
+        const docId = `${mpState.roomCode}_${buildId}`;
+        const ref = doc(mpState.db, 'artifacts', mpState.appId, 'public', 'data', 'fn_builds', docId);
+        deleteDoc(ref).catch(() => {});
+    }
+
+    function broadcastLocalPlayerState(force = false) {
+        if (!mpState.db || !mpState.user) return;
+        const now = performance.now();
+        const interval = gameState.locked ? 75 : 650;
+        if (!force && now - mpState.lastBroadcastTime < interval) return;
+        mpState.lastBroadcastTime = now;
+
+        const docId = `${mpState.roomCode}_${mpState.sessionId}`;
+        const ref = doc(mpState.db, 'artifacts', mpState.appId, 'public', 'data', 'fn_players', docId);
+        setDoc(ref, {
+            roomCode: mpState.roomCode,
+            uid: mpState.userId,
+            sessionId: mpState.sessionId,
+            name: mpState.playerName,
+            accentColor: mpState.accentColor,
+            x: Number(playerState.pos.x.toFixed(3)),
+            y: Number(playerState.pos.y.toFixed(3)),
+            z: Number(playerState.pos.z.toFixed(3)),
+            facingYaw: Number(playerState.facingYaw.toFixed(3)),
+            pitch: Number(gameState.pitch.toFixed(3)),
+            isGrounded: playerState.isGrounded,
+            mode: gameState.mode,
+            swingNonce: gameState.swingNonce,
+            lastSeen: Date.now()
+        }).catch(() => {});
+    }
+
+    function subscribeToRoom(roomCode) {
+        if (!mpState.db || !mpState.user) return;
+
+        // Clean up previous room listeners and local/remote state
+        if (mpState.unsubPlayers) { mpState.unsubPlayers(); mpState.unsubPlayers = null; }
+        if (mpState.unsubBuilds) { mpState.unsubBuilds(); mpState.unsubBuilds = null; }
+
+        // Remove old presence doc
+        const oldPlayerDoc = doc(mpState.db, 'artifacts', mpState.appId, 'public', 'data', 'fn_players', `${mpState.roomCode}_${mpState.sessionId}`);
+        deleteDoc(oldPlayerDoc).catch(() => {});
+
+        mpState.roomCode = sanitizeRoomCode(roomCode);
+        clearAllRemotePlayers();
+        clearAllBuilds(true);
+        updateMultiplayerHud();
+        broadcastLocalPlayerState(true);
+
+        // 1. Subscribe to players collection (RULE 1 & RULE 2 compliant: simple collection() query, filter in JS)
+        const playersCol = collection(mpState.db, 'artifacts', mpState.appId, 'public', 'data', 'fn_players');
+        mpState.unsubPlayers = onSnapshot(playersCol, (snapshot) => {
+            const now = Date.now();
+            const seenIds = new Set();
+
+            snapshot.forEach((docSnap) => {
+                const data = docSnap.data();
+                if (!data || data.roomCode !== mpState.roomCode) return;
+                const sid = data.sessionId || data.uid;
+                if (!sid || sid === mpState.sessionId) return;
+                // Ignore stale disconnected sessions (> 25s old)
+                if (data.lastSeen && now - data.lastSeen > 25000) return;
+
+                seenIds.add(sid);
+                let rp = mpState.remotePlayers.get(sid);
+                if (!rp) {
+                    const avatar = new PlayerCharacter(data.accentColor || '#10b981');
+                    avatar.root.position.set(data.x || 0, data.y || 0, data.z || 0);
+                    avatar.root.rotation.y = data.facingYaw || 0;
+
+                    const tag = document.createElement('div');
+                    tag.className = 'fixed -translate-x-1/2 -translate-y-full px-2.5 py-0.5 rounded-full bg-slate-950/80 border border-slate-600/80 text-white text-[11px] font-extrabold shadow-md whitespace-nowrap flex items-center gap-1.5';
+                    nametagLayer.appendChild(tag);
+
+                    rp = {
+                        uid: sid,
+                        name: data.name || 'Friend',
+                        accentColor: data.accentColor || '#10b981',
+                        avatar,
+                        nametagEl: tag,
+                        targetPos: new THREE.Vector3(data.x || 0, data.y || 0, data.z || 0),
+                        currentPos: new THREE.Vector3(data.x || 0, data.y || 0, data.z || 0),
+                        targetYaw: data.facingYaw || 0,
+                        currentYaw: data.facingYaw || 0,
+                        pitch: data.pitch || 0,
+                        isGrounded: data.isGrounded !== false,
+                        mode: data.mode || 'combat',
+                        lastSwingNonce: data.swingNonce || 0
+                    };
+                    mpState.remotePlayers.set(sid, rp);
+                }
+
+                rp.name = data.name || 'Friend';
+                if (rp.accentColor !== (data.accentColor || '#10b981')) {
+                    rp.accentColor = data.accentColor || '#10b981';
+                    rp.avatar.setAccentColor(rp.accentColor);
+                }
+                rp.targetPos.set(data.x || 0, data.y || 0, data.z || 0);
+                rp.targetYaw = data.facingYaw || 0;
+                rp.pitch = data.pitch || 0;
+                rp.isGrounded = data.isGrounded !== false;
+                if (rp.mode !== (data.mode || 'combat')) {
+                    rp.mode = data.mode || 'combat';
+                    rp.avatar.setToolMode(rp.mode);
+                }
+                if ((data.swingNonce || 0) > rp.lastSwingNonce) {
+                    rp.lastSwingNonce = data.swingNonce;
+                    rp.avatar.triggerSwing();
+                }
+                rp.nametagEl.innerHTML = `<span class="inline-block w-2 h-2 rounded-full" style="background:${escapeHtml(rp.accentColor)}"></span><span>${escapeHtml(rp.name)}</span>`;
+            });
+
+            for (const uid of Array.from(mpState.remotePlayers.keys())) {
+                if (!seenIds.has(uid)) {
+                    removeRemotePlayer(uid);
+                }
+            }
+            updateMultiplayerHud();
+        }, (err) => {
+            console.warn('Players sync warning:', err);
+        });
+
+        // 2. Subscribe to shared builds collection (RULE 1 & RULE 2 compliant)
+        const buildsCol = collection(mpState.db, 'artifacts', mpState.appId, 'public', 'data', 'fn_builds');
+        mpState.unsubBuilds = onSnapshot(buildsCol, (snapshot) => {
+            const activeBuildIds = new Set();
+
+            snapshot.forEach((docSnap) => {
+                const data = docSnap.data();
+                if (!data || data.roomCode !== mpState.roomCode || !data.buildId) return;
+                activeBuildIds.add(data.buildId);
+
+                let existing = placedBuilds.find(b => b.id === data.buildId);
+                if (!existing) {
+                    const pos = new THREE.Vector3(data.x || 0, data.y || 0, data.z || 0);
+                    const key = getCellKey(data.type, pos.x, pos.y, pos.z, data.rotIndex || 0);
+                    if (!buildMap.has(key)) {
+                        const piece = new BuildPiece(data.type, pos, data.rotIndex || 0, data.buildId);
+                        if (Array.isArray(data.tiles) && data.tiles.length === piece.tiles.length) {
+                            piece.tiles = [...data.tiles];
+                            piece.rebuildGeometry();
+                        }
+                        piece.hp = typeof data.hp === 'number' ? data.hp : 150;
+                        placedBuilds.push(piece);
+                        buildMap.set(key, piece);
+                    }
+                } else {
+                    const tilesChanged = Array.isArray(data.tiles) &&
+                        data.tiles.length === existing.tiles.length &&
+                        data.tiles.some((v, idx) => v !== existing.tiles[idx]);
+                    if (tilesChanged) {
+                        existing.tiles = [...data.tiles];
+                        existing.rebuildGeometry();
+                    }
+                    if (typeof data.hp === 'number' && data.hp !== existing.hp) {
+                        if (data.hp < existing.hp) existing.hitPulse = 1.0;
+                        existing.hp = data.hp;
+                    }
+                }
+            });
+
+            // Remove builds deleted by other players
+            for (let i = placedBuilds.length - 1; i >= 0; i--) {
+                const p = placedBuilds[i];
+                if (!activeBuildIds.has(p.id)) {
+                    removeSinglePiece(p, true);
+                }
+            }
+            document.getElementById('hud-builds').textContent = placedBuilds.length;
+        }, (err) => {
+            console.warn('Builds sync warning:', err);
+        });
+    }
+
+    async function initMultiplayer() {
+        const statusBadge = document.getElementById('mp-status-badge');
+        const netDot = document.getElementById('hud-net-dot');
+        try {
+            const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
+            if (!firebaseConfig || !firebaseConfig.projectId || firebaseConfig.projectId === "YOUR_PROJECT_ID") {
+                if (statusBadge) statusBadge.textContent = 'Offline (Setup Firebase)';
+                return;
+            }
+            const app = initializeApp(firebaseConfig);
+            mpState.auth = getAuth(app);
+            mpState.db = getFirestore(app);
+
+            // RULE 3: Authenticate FIRST before any Firestore operations
+            if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                await signInWithCustomToken(mpState.auth, __initial_auth_token);
+            } else {
+                await signInAnonymously(mpState.auth);
+            }
+
+            mpState.user = mpState.auth.currentUser;
+            mpState.userId = mpState.user?.uid || crypto.randomUUID();
+
+            document.getElementById('mp-user-id').textContent = mpState.userId;
+            if (statusBadge) {
+                statusBadge.textContent = 'Online Connected';
+                statusBadge.className = 'text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/30';
+            }
+            if (netDot) {
+                netDot.className = 'inline-block w-2 h-2 rounded-full bg-emerald-400 animate-pulse';
+            }
+
+            subscribeToRoom('LOBBY1');
+
+            window.addEventListener('beforeunload', () => {
+                if (mpState.db && mpState.user) {
+                    const ref = doc(mpState.db, 'artifacts', mpState.appId, 'public', 'data', 'fn_players', `${mpState.roomCode}_${mpState.sessionId}`);
+                    deleteDoc(ref).catch(() => {});
+                }
+            });
+        } catch (err) {
+            console.warn('Multiplayer initialization fallback:', err);
+            if (statusBadge) statusBadge.textContent = 'Offline Fallback';
+        }
+    }
+
+    function updateRemotePlayers(dt) {
+        const tempProj = new THREE.Vector3();
+        mpState.remotePlayers.forEach(rp => {
+            const prevPos = rp.currentPos.clone();
+            rp.currentPos.lerp(rp.targetPos, Math.min(1, dt * 14));
+            const moveSpeed = rp.currentPos.distanceTo(prevPos) / Math.max(dt, 0.001);
+
+            const yawDiff = Math.atan2(Math.sin(rp.targetYaw - rp.currentYaw), Math.cos(rp.targetYaw - rp.currentYaw));
+            rp.currentYaw += yawDiff * Math.min(1, dt * 14);
+
+            rp.avatar.root.position.copy(rp.currentPos);
+            rp.avatar.root.rotation.y = rp.currentYaw;
+            rp.avatar.updateAnimation(dt, moveSpeed, rp.isGrounded, moveSpeed > 7.2, rp.mode, rp.pitch);
+
+            // Project 3D head position to 2D screen coordinates for floating nametag
+            tempProj.set(rp.currentPos.x, rp.currentPos.y + 2.15, rp.currentPos.z);
+            tempProj.project(camera);
+            if (tempProj.z < 1) {
+                const sx = (tempProj.x * 0.5 + 0.5) * window.innerWidth;
+                const sy = (-tempProj.y * 0.5 + 0.5) * window.innerHeight;
+                rp.nametagEl.style.left = `${sx}px`;
+                rp.nametagEl.style.top = `${sy}px`;
+                rp.nametagEl.classList.remove('hidden');
+            } else {
+                rp.nametagEl.classList.add('hidden');
+            }
+        });
+    }
+
+    function worldToLocalPiece(wx, wz, piece) {
+        const dx = wx - piece.position.x;
+        const dz = wz - piece.position.z;
+        const theta = piece.rotIndex * (Math.PI / 2);
+        const cosT = Math.cos(theta);
+        const sinT = Math.sin(theta);
+        return {
+            lx: dx * cosT - dz * sinT,
+            lz: dx * sinT + dz * cosT
+        };
+    }
+
+    function getConeLocalHeight(lx, lz, tiles) {
+        const halfW = GRID_SIZE / 2;
+        const nx = THREE.MathUtils.clamp(lx / halfW, -1, 1);
+        const nz = THREE.MathUtils.clamp(lz / halfW, -1, 1);
+
+        const yNW = tiles[0] ? 0 : CONE_HEIGHT;
+        const yNE = tiles[1] ? 0 : CONE_HEIGHT;
+        const ySW = tiles[2] ? 0 : CONE_HEIGHT;
+        const ySE = tiles[3] ? 0 : CONE_HEIGHT;
+
+        if (nz <= -Math.abs(nx)) {
+            const t = -nz;
+            const edgeY = THREE.MathUtils.lerp(yNW, yNE, (nx + 1) * 0.5);
+            return THREE.MathUtils.lerp(CONE_HEIGHT, edgeY, t);
+        } else if (nz >= Math.abs(nx)) {
+            const t = nz;
+            const edgeY = THREE.MathUtils.lerp(ySW, ySE, (nx + 1) * 0.5);
+            return THREE.MathUtils.lerp(CONE_HEIGHT, edgeY, t);
+        } else if (nx <= -Math.abs(nz)) {
+            const t = -nx;
+            const edgeY = THREE.MathUtils.lerp(yNW, ySW, (nz + 1) * 0.5);
+            return THREE.MathUtils.lerp(CONE_HEIGHT, edgeY, t);
+        } else {
+            const t = nx;
+            const edgeY = THREE.MathUtils.lerp(yNE, ySE, (nz + 1) * 0.5);
+            return THREE.MathUtils.lerp(CONE_HEIGHT, edgeY, t);
+        }
+    }
+
+    function getRampSurfaceYAt(lx, lz, piece) {
+        const halfW = GRID_SIZE / 2;
+        if (Math.abs(lx) > halfW + 0.01 || Math.abs(lz) > halfW + 0.01) return null;
+
+        const c = lx < 0 ? 0 : 1;
+        const topActive = piece.tiles[c];
+        const botActive = piece.tiles[c + 2];
+
+        if (topActive && botActive) {
+            const t = THREE.MathUtils.clamp((halfW - lz) / GRID_SIZE, 0, 1);
+            return piece.position.y + t * WALL_HEIGHT + 0.08;
+        } else if (topActive && !botActive && lz <= 0.02) {
+            const t = THREE.MathUtils.clamp((-lz) / halfW, 0, 1);
+            return piece.position.y + t * WALL_HEIGHT + 0.08;
+        } else if (!topActive && botActive && lz >= -0.02) {
+            const t = THREE.MathUtils.clamp((halfW - lz) / halfW, 0, 1);
+            return piece.position.y + t * WALL_HEIGHT + 0.08;
+        }
+        return null;
+    }
+
+    function getFootprintOffsets(radius) {
+        const d = radius * 0.7071;
+        return [
+            [0, 0],
+            [radius, 0], [-radius, 0],
+            [0, radius], [0, -radius],
+            [d, d], [-d, d],
+            [d, -d], [-d, -d]
+        ];
+    }
+
+    const PLAYER_FOOTPRINT_OFFSETS = getFootprintOffsets(PLAYER_RADIUS * 0.78);
+
+    function getSupportHeightAt(px, py, pz, prevPy = py) {
+        let maxFloorY = 0;
+        const halfW = GRID_SIZE / 2;
+        const refFootY = Math.max(py, prevPy);
+
+        for (const piece of placedBuilds) {
+            if (piece.type === 'wall') continue;
+
+            for (let i = 0; i < PLAYER_FOOTPRINT_OFFSETS.length; i++) {
+                const [ox, oz] = PLAYER_FOOTPRINT_OFFSETS[i];
+                const { lx, lz } = worldToLocalPiece(px + ox, pz + oz, piece);
+                if (Math.abs(lx) > halfW + 0.02 || Math.abs(lz) > halfW + 0.02) continue;
+
+                let surfaceY = null;
+                let minUnderClearance = 0.24;
+
+                if (piece.type === 'floor') {
+                    const c = lx < 0 ? 0 : 1;
+                    const r = lz < 0 ? 0 : 1;
+                    if (piece.tiles[r * 2 + c]) {
+                        surfaceY = piece.position.y + 0.08;
+                        minUnderClearance = 0.58;
+                    }
+                } else if (piece.type === 'ramp') {
+                    surfaceY = getRampSurfaceYAt(lx, lz, piece);
+                    minUnderClearance = 0.24;
+                } else if (piece.type === 'cone') {
+                    surfaceY = piece.position.y + getConeLocalHeight(lx, lz, piece.tiles);
+                    minUnderClearance = 0.24;
+                }
+
+                // Only treat surface as floor support if feet are at/above its underside and within step-up range
+                if (
+                    surfaceY !== null &&
+                    refFootY >= surfaceY - minUnderClearance &&
+                    surfaceY <= refFootY + 0.58 &&
+                    surfaceY > maxFloorY
+                ) {
+                    maxFloorY = surfaceY;
+                }
+            }
+        }
+
+        return maxFloorY;
+    }
+
+    function getLowestCeilingAbove(px, refFootY, pz) {
+        const halfW = GRID_SIZE / 2;
+        let lowestCeil = Infinity;
+
+        for (const piece of placedBuilds) {
+            if (piece.type === 'wall') continue;
+
+            for (let i = 0; i < PLAYER_FOOTPRINT_OFFSETS.length; i++) {
+                const [ox, oz] = PLAYER_FOOTPRINT_OFFSETS[i];
+                const { lx, lz } = worldToLocalPiece(px + ox, pz + oz, piece);
+                if (Math.abs(lx) > halfW - 0.01 || Math.abs(lz) > halfW - 0.01) continue;
+
+                let ceilY = null;
+
+                if (piece.type === 'floor') {
+                    const c = lx < 0 ? 0 : 1;
+                    const row = lz < 0 ? 0 : 1;
+                    if (piece.tiles[row * 2 + c]) {
+                        ceilY = piece.position.y - 0.08;
+                    }
+                } else if (piece.type === 'cone') {
+                    ceilY = piece.position.y + getConeLocalHeight(lx, lz, piece.tiles) - 0.10;
+                } else if (piece.type === 'ramp') {
+                    const rampY = getRampSurfaceYAt(lx, lz, piece);
+                    if (rampY !== null) {
+                        ceilY = rampY - 0.18;
+                    }
+                }
+
+                // Enforce ceiling solidity whenever the player's head is below the underside
+                if (ceilY !== null && refFootY + PLAYER_HEIGHT <= ceilY + 0.08 && ceilY < lowestCeil) {
+                    lowestCeil = ceilY;
+                }
+            }
+        }
+
+        return lowestCeil;
+    }
+
+    function canStepHorizontallyTo(nx, nz, py) {
+        const nextSupportY = getSupportHeightAt(nx, py, nz, py);
+        const lowestCeil = getLowestCeilingAbove(nx, py, nz);
+
+        // Block climbing up stairs or moving horizontally when a ceiling above leaves insufficient headroom
+        const effectiveFootY = Math.max(py, nextSupportY);
+        if (effectiveFootY + PLAYER_HEIGHT > lowestCeil) {
+            return false;
+        }
+
+        // Block walking horizontally through the solid side, back, or sloped underside of stairs
+        for (const piece of placedBuilds) {
+            if (piece.type !== 'ramp') continue;
+
+            for (let i = 0; i < PLAYER_FOOTPRINT_OFFSETS.length; i++) {
+                const [ox, oz] = PLAYER_FOOTPRINT_OFFSETS[i];
+                const { lx, lz } = worldToLocalPiece(nx + ox, nz + oz, piece);
+                const rampY = getRampSurfaceYAt(lx, lz, piece);
+                if (rampY === null) continue;
+
+                const rampBottomY = rampY - 0.18;
+                const canStepOnto =
+                    rampY <= py + 0.58 &&
+                    py >= rampBottomY - 0.10 &&
+                    rampY + PLAYER_HEIGHT <= lowestCeil;
+
+                if (!canStepOnto) {
+                    // Block if any part of the player's body [foot + step lip, head] intersects the ramp plank
+                    if (py + PLAYER_HEIGHT > rampBottomY + 0.02 && py + 0.08 < rampY - 0.02) {
+                        return false;
+                    }
+                }
+            }
+        }
+
+        return true;
+    }
+
+    function resolveHorizontalWallCollisions() {
+        const halfW = GRID_SIZE / 2;
+        const cellW = GRID_SIZE / 3;
+        const cellH = WALL_HEIGHT / 3;
+        const wallHalfThick = 0.08;
+
+        // Multi-iteration closest-point cylinder-vs-tile-box solver prevents corner & rotated-wall phasing
+        for (let iter = 0; iter < 3; iter++) {
+            for (const piece of placedBuilds) {
+                if (piece.type !== 'wall') continue;
+
+                const { lx, lz } = worldToLocalPiece(playerState.pos.x, playerState.pos.z, piece);
+                if (Math.abs(lx) > halfW + PLAYER_RADIUS + 0.05 || Math.abs(lz) > wallHalfThick + PLAYER_RADIUS + 0.05) {
+                    continue;
+                }
+
+                const theta = piece.rotIndex * (Math.PI / 2);
+                const cosT = Math.cos(theta);
+                const sinT = Math.sin(theta);
+
+                for (let r = 0; r < 3; r++) {
+                    const cellBottom = piece.position.y + (2 - r) * cellH;
+                    const cellTop = cellBottom + cellH;
+
+                    // Check vertical overlap with player body (tiny 0.12m step lip at feet, full height coverage to top)
+                    if (playerState.pos.y + PLAYER_HEIGHT <= cellBottom + 0.04 || playerState.pos.y + 0.12 >= cellTop) {
+                        continue;
+                    }
+
+                    for (let c = 0; c < 3; c++) {
+                        if (!piece.tiles[r * 3 + c]) continue;
+
+                        const minX = (c - 1.5) * cellW;
+                        const maxX = (c - 0.5) * cellW;
+                        const minZ = -wallHalfThick;
+                        const maxZ = wallHalfThick;
+
+                        const currentLocal = worldToLocalPiece(playerState.pos.x, playerState.pos.z, piece);
+                        const closestX = THREE.MathUtils.clamp(currentLocal.lx, minX, maxX);
+                        const closestZ = THREE.MathUtils.clamp(currentLocal.lz, minZ, maxZ);
+
+                        const dx = currentLocal.lx - closestX;
+                        const dz = currentLocal.lz - closestZ;
+                        const distSq = dx * dx + dz * dz;
+
+                        if (distSq < PLAYER_RADIUS * PLAYER_RADIUS) {
+                            let pushLocalX = 0;
+                            let pushLocalZ = 0;
+
+                            if (distSq > 1e-8) {
+                                const dist = Math.sqrt(distSq);
+                                const pen = PLAYER_RADIUS - dist;
+                                pushLocalX = (dx / dist) * pen;
+                                pushLocalZ = (dz / dist) * pen;
+                            } else {
+                                // Center is inside the wall thickness: push out along nearest Z face
+                                pushLocalZ = currentLocal.lz >= 0
+                                    ? (maxZ + PLAYER_RADIUS) - currentLocal.lz
+                                    : (minZ - PLAYER_RADIUS) - currentLocal.lz;
+                            }
+
+                            // Inverse-rotate local push vector back into world space (exact inverse of Y-axis rotation)
+                            playerState.pos.x += pushLocalX * cosT + pushLocalZ * sinT;
+                            playerState.pos.z += -pushLocalX * sinT + pushLocalZ * cosT;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    function resolveCeilingCollisions() {
+        if (playerState.velY <= 0) return;
+        const halfW = GRID_SIZE / 2;
+        const headY = playerState.pos.y + PLAYER_HEIGHT;
+
+        for (const piece of placedBuilds) {
+            if (piece.type !== 'floor' && piece.type !== 'cone') continue;
+
+            const { lx, lz } = worldToLocalPiece(playerState.pos.x, playerState.pos.z, piece);
+            if (Math.abs(lx) > halfW - 0.05 || Math.abs(lz) > halfW - 0.05) continue;
+
+            if (piece.type === 'floor') {
+                const c = lx < 0 ? 0 : 1;
+                const r = lz < 0 ? 0 : 1;
+                if (!piece.tiles[r * 2 + c]) continue;
+
+                const ceilingY = piece.position.y - 0.08;
+                if (playerState.pos.y < ceilingY && headY > ceilingY) {
+                    playerState.pos.y = ceilingY - PLAYER_HEIGHT;
+                    playerState.velY = 0;
+                }
+            } else if (piece.type === 'cone') {
+                const ceilingY = piece.position.y;
+                if (playerState.pos.y < ceilingY && headY > ceilingY) {
+                    playerState.pos.y = ceilingY - PLAYER_HEIGHT;
+                    playerState.velY = 0;
+                }
+            }
+        }
+    }
+
+    const camRaycaster = new THREE.Raycaster();
+
+    function updateThirdPersonCamera() {
+        const pivot = new THREE.Vector3(
+            playerState.pos.x,
+            playerState.pos.y + 1.58,
+            playerState.pos.z
+        );
+
+        const rightVec = new THREE.Vector3(Math.cos(gameState.yaw), 0, -Math.sin(gameState.yaw));
+        const shoulderPivot = pivot.clone().addScaledVector(rightVec, settings.shoulderOffset);
+
+        const backDir = new THREE.Vector3(
+            Math.sin(gameState.yaw) * Math.cos(gameState.pitch),
+            -Math.sin(gameState.pitch),
+            Math.cos(gameState.yaw) * Math.cos(gameState.pitch)
+        ).normalize();
+
+        let targetDist = settings.camDistance;
+
+        // Spring-arm camera anti-clipping against built structures
+        if (placedBuilds.length > 0) {
+            const buildMeshes = [];
+            for (const b of placedBuilds) {
+                for (const m of b.solidMeshes) buildMeshes.push(m);
+            }
+            camRaycaster.set(pivot, backDir);
+            camRaycaster.far = targetDist + 0.35;
+            const hits = camRaycaster.intersectObjects(buildMeshes, false);
+            if (hits.length > 0) {
+                targetDist = Math.max(0.75, hits[0].distance - 0.32);
+            }
+        }
+
+        const desiredCamPos = shoulderPivot.clone().addScaledVector(backDir, targetDist);
+        if (desiredCamPos.y < 0.25) {
+            desiredCamPos.y = 0.25;
+        }
+
+        camera.position.copy(desiredCamPos);
+
+        const lookTarget = shoulderPivot.clone().addScaledVector(backDir, -12);
+        camera.lookAt(lookTarget);
+    }
+
+    // =========================================================================
+    // 8. UI, MODE SWITCHING & SETTINGS PANEL
+    // =========================================================================
+    const menuOverlay = document.getElementById('menu-overlay');
+    const crosshairEl = document.getElementById('crosshair');
+
+    function updateCrosshair() {
+        crosshairEl.className = '';
+        if (editSession.active) {
+            crosshairEl.classList.add('ch-edit');
+        } else if (gameState.mode === 'combat') {
+            crosshairEl.classList.add('ch-combat');
+        } else {
+            crosshairEl.classList.add('ch-build');
+        }
+    }
+
+    function switchMode(newMode) {
+        if (editSession.active) {
+            cancelEdit();
+        }
+        gameState.mode = newMode;
+        player.setToolMode(newMode);
+
+        ['combat', 'wall', 'floor', 'ramp', 'cone'].forEach(slot => {
+            const el = document.getElementById(`slot-${slot}`);
+            if (el) {
+                el.classList.toggle('active', slot === newMode);
+            }
+        });
+
+        if (newMode !== 'combat') {
+            rebuildPreviewMesh(newMode);
+            clearWeakPoint();
+        } else {
+            previewGroup.visible = false;
+        }
+
+        updateCrosshair();
+    }
+
+    function openMenu() {
+        gameState.isMouseDown = false;
+        if (document.pointerLockElement) {
+            document.exitPointerLock();
+        }
+        menuOverlay.classList.remove('hidden');
+    }
+
+    function lockPointerAndPlay() {
+        menuOverlay.classList.add('hidden');
+        const lockPromise = renderer.domElement.requestPointerLock();
+        if (lockPromise !== undefined) {
+            lockPromise.catch(err => {
+                console.warn('Pointer lock error (likely requested too quickly):', err);
+                menuOverlay.classList.remove('hidden');
+            });
+        }
+    }
+
+    document.addEventListener('pointerlockchange', () => {
+        gameState.locked = document.pointerLockElement === renderer.domElement;
+        if (!gameState.locked) {
+            gameState.isMouseDown = false;
+            menuOverlay.classList.remove('hidden');
+        } else {
+            menuOverlay.classList.add('hidden');
+        }
+    });
+
+    // Settings UI Wiring
+    function initSettingsUI() {
+        const sensXInput = document.getElementById('set-sensX');
+        const sensYInput = document.getElementById('set-sensY');
+        const buildMultInput = document.getElementById('set-buildMult');
+        const editMultInput = document.getElementById('set-editMult');
+        const fovInput = document.getElementById('set-fov');
+        const shoulderInput = document.getElementById('set-shoulder');
+        const camDistInput = document.getElementById('set-camDist');
+
+        const confirmRelChk = document.getElementById('set-confirmRelease');
+        const turboChk = document.getElementById('set-turboBuild');
+        const disablePreChk = document.getElementById('set-disablePreEdit');
+        const invertYChk = document.getElementById('set-invertY');
+        const perfModeChk = document.getElementById('set-performanceMode');
+
+        function syncSlidersFromSettings() {
+            sensXInput.value = settings.sensX;
+            document.getElementById('val-sensX').textContent = `${settings.sensX.toFixed(1)}%`;
+
+            sensYInput.value = settings.sensY;
+            document.getElementById('val-sensY').textContent = `${settings.sensY.toFixed(1)}%`;
+
+            buildMultInput.value = settings.buildMult;
+            document.getElementById('val-buildMult').textContent = `${settings.buildMult.toFixed(2)}x`;
+
+            editMultInput.value = settings.editMult;
+            document.getElementById('val-editMult').textContent = `${settings.editMult.toFixed(2)}x`;
+
+            fovInput.value = settings.fov;
+            document.getElementById('val-fov').textContent = `${settings.fov}°`;
+            camera.fov = settings.fov;
+            camera.updateProjectionMatrix();
+
+            shoulderInput.value = settings.shoulderOffset;
+            document.getElementById('val-shoulder').textContent = `${settings.shoulderOffset.toFixed(2)}m`;
+
+            camDistInput.value = settings.camDistance;
+            document.getElementById('val-camDist').textContent = `${settings.camDistance.toFixed(1)}m`;
+
+            confirmRelChk.checked = settings.confirmOnRelease;
+            turboChk.checked = settings.turboBuild;
+            disablePreChk.checked = settings.disablePreEdits;
+            invertYChk.checked = settings.invertY;
+            
+            perfModeChk.checked = settings.performanceMode;
+            applyPerformanceMode(settings.performanceMode);
+        }
+
+        syncSlidersFromSettings();
+
+        sensXInput.addEventListener('input', e => {
+            settings.sensX = parseFloat(e.target.value);
+            document.getElementById('val-sensX').textContent = `${settings.sensX.toFixed(1)}%`;
+            saveSettings();
+        });
+
+        sensYInput.addEventListener('input', e => {
+            settings.sensY = parseFloat(e.target.value);
+            document.getElementById('val-sensY').textContent = `${settings.sensY.toFixed(1)}%`;
+            saveSettings();
+        });
+
+        buildMultInput.addEventListener('input', e => {
+            settings.buildMult = parseFloat(e.target.value);
+            document.getElementById('val-buildMult').textContent = `${settings.buildMult.toFixed(2)}x`;
+            saveSettings();
+        });
+
+        editMultInput.addEventListener('input', e => {
+            settings.editMult = parseFloat(e.target.value);
+            document.getElementById('val-editMult').textContent = `${settings.editMult.toFixed(2)}x`;
+            saveSettings();
+        });
+
+        fovInput.addEventListener('input', e => {
+            settings.fov = parseInt(e.target.value, 10);
+            document.getElementById('val-fov').textContent = `${settings.fov}°`;
+            camera.fov = settings.fov;
+            camera.updateProjectionMatrix();
+            saveSettings();
+        });
+
+        shoulderInput.addEventListener('input', e => {
+            settings.shoulderOffset = parseFloat(e.target.value);
+            document.getElementById('val-shoulder').textContent = `${settings.shoulderOffset.toFixed(2)}m`;
+            saveSettings();
+        });
+
+        camDistInput.addEventListener('input', e => {
+            settings.camDistance = parseFloat(e.target.value);
+            document.getElementById('val-camDist').textContent = `${settings.camDistance.toFixed(1)}m`;
+            saveSettings();
+        });
+
+        confirmRelChk.addEventListener('change', e => { settings.confirmOnRelease = e.target.checked; saveSettings(); });
+        turboChk.addEventListener('change', e => { settings.turboBuild = e.target.checked; saveSettings(); });
+        disablePreChk.addEventListener('change', e => { settings.disablePreEdits = e.target.checked; saveSettings(); });
+        invertYChk.addEventListener('change', e => { settings.invertY = e.target.checked; saveSettings(); });
+        
+        perfModeChk.addEventListener('change', e => { 
+            settings.performanceMode = e.target.checked; 
+            applyPerformanceMode(settings.performanceMode);
+            saveSettings(); 
+        });
+
+        // Tabs
+        document.querySelectorAll('.tab-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                document.querySelectorAll('.tab-btn').forEach(b => {
+                    b.classList.remove('border-sky-400', 'text-sky-400');
+                    b.classList.add('border-transparent', 'text-slate-400');
+                });
+                btn.classList.remove('border-transparent', 'text-slate-400');
+                btn.classList.add('border-sky-400', 'text-sky-400');
+
+                const targetTab = btn.dataset.tab;
+                document.querySelectorAll('.tab-panel').forEach(panel => {
+                    panel.classList.toggle('hidden', panel.id !== `tab-${targetTab}`);
+                });
+            });
+        });
+
+        // Keybind Grid
+        let listeningAction = null;
+        const keybindGrid = document.getElementById('keybind-grid');
+
+        function renderKeybindGrid() {
+            keybindGrid.innerHTML = '';
+            Object.keys(ACTION_LABELS).forEach(action => {
+                const row = document.createElement('div');
+                row.className = 'flex items-center justify-between bg-slate-800/60 px-4 py-2.5 rounded-xl border border-slate-700/50';
+
+                const label = document.createElement('span');
+                label.className = 'text-xs sm:text-sm font-semibold text-slate-200';
+                label.textContent = ACTION_LABELS[action];
+
+                const btn = document.createElement('button');
+                btn.className = 'min-w-[92px] px-3 py-1.5 rounded-lg text-xs font-black tracking-wider transition cursor-pointer ' +
+                    (listeningAction === action
+                        ? 'bg-amber-400 text-slate-950 animate-pulse'
+                        : 'bg-slate-900 hover:bg-slate-700 text-sky-400 border border-slate-600');
+                btn.textContent = listeningAction === action ? 'PRESS KEY...' : formatKeyCode(settings.binds[action]);
+
+                btn.addEventListener('click', e => {
+                    e.stopPropagation();
+                    listeningAction = action;
+                    renderKeybindGrid();
+                });
+
+                row.appendChild(label);
+                row.appendChild(btn);
+                keybindGrid.appendChild(row);
+            });
+        }
+
+        renderKeybindGrid();
+        updateBindLabels();
+
+        window.addEventListener('keydown', e => {
+            if (!listeningAction) return;
+            e.preventDefault();
+            e.stopPropagation();
+            if (e.code !== 'Escape') {
+                settings.binds[listeningAction] = e.code;
+                saveSettings();
+            }
+            listeningAction = null;
+            renderKeybindGrid();
+        }, true);
+
+        window.addEventListener('mousedown', e => {
+            if (!listeningAction) return;
+            if (e.button === 0) return; // Keep LMB for clicking UI buttons
+            e.preventDefault();
+            e.stopPropagation();
+            settings.binds[listeningAction] = `Mouse${e.button}`;
+            saveSettings();
+            listeningAction = null;
+            renderKeybindGrid();
+        }, true);
+
+        document.getElementById('btn-reset-binds').addEventListener('click', () => {
+            settings.binds = { ...DEFAULT_SETTINGS.binds };
+            saveSettings();
+            renderKeybindGrid();
+        });
+
+        document.getElementById('btn-play').addEventListener('click', lockPointerAndPlay);
+        document.getElementById('btn-open-settings').addEventListener('click', openMenu);
+        document.getElementById('btn-clear-hud').addEventListener('click', () => clearAllBuilds(false));
+        document.getElementById('btn-clear-menu').addEventListener('click', () => clearAllBuilds(false));
+
+        // Multiplayer UI Controls
+        document.getElementById('btn-copy-room-hud').addEventListener('click', () => copyTextToClipboard(mpState.roomCode));
+        document.getElementById('btn-copy-room-menu').addEventListener('click', () => copyTextToClipboard(mpState.roomCode));
+
+        document.getElementById('btn-create-private-room').addEventListener('click', () => {
+            const newCode = generatePrivateRoomCode();
+            subscribeToRoom(newCode);
+            showToast(`Created Private Room: ${newCode}`);
+        });
+
+        document.getElementById('btn-join-room').addEventListener('click', () => {
+            const input = document.getElementById('mp-join-input');
+            const code = sanitizeRoomCode(input.value);
+            input.value = code;
+            subscribeToRoom(code);
+            showToast(`Joined Room: ${code}`);
+        });
+
+        const nameInput = document.getElementById('mp-name-input');
+        nameInput.value = mpState.playerName;
+        nameInput.addEventListener('input', e => {
+            mpState.playerName = e.target.value.trim() || 'Builder';
+            updateMultiplayerHud();
+            broadcastLocalPlayerState(true);
+        });
+
+        const colorPicker = document.getElementById('mp-color-picker');
+        AVATAR_COLORS.forEach(c => {
+            const swatch = document.createElement('button');
+            swatch.type = 'button';
+            swatch.title = c.name;
+            swatch.className = 'w-6 h-6 rounded-full border-2 transition transform hover:scale-110 cursor-pointer ' +
+                (c.hex === mpState.accentColor ? 'border-white scale-110' : 'border-slate-700');
+            swatch.style.backgroundColor = c.hex;
+            swatch.addEventListener('click', () => {
+                mpState.accentColor = c.hex;
+                player.setAccentColor(c.hex);
+                colorPicker.querySelectorAll('button').forEach(b => b.className = 'w-6 h-6 rounded-full border-2 border-slate-700 transition transform hover:scale-110 cursor-pointer');
+                swatch.className = 'w-6 h-6 rounded-full border-2 border-white scale-110 transition transform hover:scale-110 cursor-pointer';
+                updateMultiplayerHud();
+                broadcastLocalPlayerState(true);
+            });
+            colorPicker.appendChild(swatch);
+        });
+    }
+
+    initSettingsUI();
+    initMultiplayer();
+
+    // =========================================================================
+    // 9. INPUT HANDLING (MOUSE LOOK, KEYBINDS & TURBO BUILDING)
+    // =========================================================================
+    window.addEventListener('contextmenu', e => e.preventDefault());
+
+    window.addEventListener('mousemove', e => {
+        if (!gameState.locked) return;
+
+        let mult = 1.0;
+        if (editSession.active) mult = settings.editMult;
+        else if (gameState.mode !== 'combat') mult = settings.buildMult;
+
+        const sensScaleX = (settings.sensX / 100) * 0.022 * mult;
+        const sensScaleY = (settings.sensY / 100) * 0.022 * mult;
+
+        gameState.yaw -= e.movementX * sensScaleX;
+        const yDir = settings.invertY ? 1 : -1;
+        gameState.pitch = THREE.MathUtils.clamp(
+            gameState.pitch + e.movementY * sensScaleY * yDir,
+            -Math.PI * 0.45,
+            Math.PI * 0.45
+        );
+
+        if (editSession.active && editSession.isDragging) {
+            const idx = getHoveredEditTileIndex();
+            if (idx !== -1 && editSession.tempTiles[idx] !== editSession.dragTargetState) {
+                editSession.tempTiles[idx] = editSession.dragTargetState;
+                updateEditGridVisuals();
+            }
+        }
+    });
+
+    function triggerActionByCode(code) {
+        if (code === settings.binds.combat) {
+            switchMode('combat');
+        } else if (code === settings.binds.wall) {
+            switchMode('wall');
+        } else if (code === settings.binds.floor) {
+            switchMode('floor');
+        } else if (code === settings.binds.ramp) {
+            switchMode('ramp');
+        } else if (code === settings.binds.cone) {
+            switchMode('cone');
+        } else if (code === settings.binds.edit) {
+            if (editSession.active) {
+                confirmEdit();
+            } else {
+                enterEditMode();
+            }
+        } else if (code === settings.binds.resetEdit && editSession.active) {
+            resetCurrentEdit();
+        } else if (code === settings.binds.clearBuilds) {
+            clearAllBuilds();
+        } else if (code === settings.binds.jump && playerState.isGrounded) {
+            playerState.velY = JUMP_VEL;
+            playerState.isGrounded = false;
+        }
+    }
+
+    window.addEventListener('keydown', e => {
+        if (e.code === 'Tab') {
+            e.preventDefault();
+            if (gameState.locked) openMenu();
+            else lockPointerAndPlay();
+            return;
+        }
+
+        if (!gameState.locked) return;
+        gameState.keysPressed.add(e.code);
+
+        if (!e.repeat) {
+            triggerActionByCode(e.code);
+        }
+    });
+
+    window.addEventListener('keyup', e => {
+        gameState.keysPressed.delete(e.code);
+    });
+
+    window.addEventListener('mousedown', e => {
+        if (!gameState.locked) return;
+
+        if (e.button === 0) {
+            gameState.isMouseDown = true;
+
+            if (editSession.active) {
+                const idx = getHoveredEditTileIndex();
+                if (idx !== -1) {
+                    editSession.isDragging = true;
+                    editSession.dragTargetState = !editSession.tempTiles[idx];
+                    editSession.tempTiles[idx] = editSession.dragTargetState;
+                    updateEditGridVisuals();
+                }
+            } else if (gameState.mode !== 'combat') {
+                tryPlaceBuild();
+                gameState.lastBuildTime = performance.now();
+            } else {
+                gameState.swingNonce++;
+                swingPickaxe();
+                broadcastLocalPlayerState(true);
+            }
+        } else {
+            triggerActionByCode(`Mouse${e.button}`);
+        }
+    });
+
+    window.addEventListener('mouseup', e => {
+        if (e.button === 0) {
+            gameState.isMouseDown = false;
+            if (editSession.active && editSession.isDragging) {
+                editSession.isDragging = false;
+                if (settings.confirmOnRelease) {
+                    confirmEdit();
+                }
+            }
+        }
+    });
+
+    window.addEventListener('resize', () => {
+        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    // =========================================================================
+    // 10. MAIN SIMULATION LOOP
+    // =========================================================================
+    let lastFrameTime = performance.now();
+    let fpsFrames = 0;
+    let fpsLastCheck = performance.now();
+
+    function animate() {
+        requestAnimationFrame(animate);
+
+        const now = performance.now();
+        const dt = Math.min((now - lastFrameTime) / 1000, 0.05);
+        lastFrameTime = now;
+
+        // FPS Counter
+        fpsFrames++;
+        if (now - fpsLastCheck >= 500) {
+            const fps = Math.round((fpsFrames * 1000) / (now - fpsLastCheck));
+            document.getElementById('hud-fps').textContent = fps;
+            fpsFrames = 0;
+            fpsLastCheck = now;
+        }
+
+        // Player Movement & Physics
+        let moveForward = 0;
+        let moveRight = 0;
+        if (gameState.locked) {
+            if (gameState.keysPressed.has('KeyW') || gameState.keysPressed.has('ArrowUp')) moveForward += 1;
+            if (gameState.keysPressed.has('KeyS') || gameState.keysPressed.has('ArrowDown')) moveForward -= 1;
+            if (gameState.keysPressed.has('KeyD') || gameState.keysPressed.has('ArrowRight')) moveRight += 1;
+            if (gameState.keysPressed.has('KeyA') || gameState.keysPressed.has('ArrowLeft')) moveRight -= 1;
+        }
+
+        const isSprinting = gameState.keysPressed.has(settings.binds.sprint) && moveForward > 0;
+        const moveSpeed = isSprinting ? SPRINT_SPEED : WALK_SPEED;
+
+        const forwardVec = new THREE.Vector3(-Math.sin(gameState.yaw), 0, -Math.cos(gameState.yaw));
+        const rightVec = new THREE.Vector3(Math.cos(gameState.yaw), 0, -Math.sin(gameState.yaw));
+
+        const wishDir = new THREE.Vector3()
+            .addScaledVector(forwardVec, moveForward)
+            .addScaledVector(rightVec, moveRight);
+
+        let horizSpeed = 0;
+        if (wishDir.lengthSq() > 0.001) {
+            wishDir.normalize();
+            horizSpeed = moveSpeed;
+
+            // Sub-step horizontal movement with wall + ramp/ceiling wedge sliding so you never phase through stairs or ceilings
+            const totalMove = moveSpeed * dt;
+            const steps = Math.max(1, Math.ceil(totalMove / 0.14));
+            const stepDist = totalMove / steps;
+            for (let s = 0; s < steps; s++) {
+                const prevX = playerState.pos.x;
+                const prevZ = playerState.pos.z;
+
+                playerState.pos.x = prevX + wishDir.x * stepDist;
+                playerState.pos.z = prevZ + wishDir.z * stepDist;
+                resolveHorizontalWallCollisions();
+
+                if (!canStepHorizontallyTo(playerState.pos.x, playerState.pos.z, playerState.pos.y)) {
+                    // Try sliding along X axis only
+                    playerState.pos.x = prevX + wishDir.x * stepDist;
+                    playerState.pos.z = prevZ;
+                    resolveHorizontalWallCollisions();
+
+                    if (!canStepHorizontallyTo(playerState.pos.x, playerState.pos.z, playerState.pos.y)) {
+                        // Try sliding along Z axis only
+                        playerState.pos.x = prevX;
+                        playerState.pos.z = prevZ + wishDir.z * stepDist;
+                        resolveHorizontalWallCollisions();
+
+                        if (!canStepHorizontallyTo(playerState.pos.x, playerState.pos.z, playerState.pos.y)) {
+                            playerState.pos.x = prevX;
+                            playerState.pos.z = prevZ;
+                        }
+                    }
+                }
+            }
+
+            // Smoothly orient character toward camera aim or movement direction
+            const targetYaw = gameState.mode !== 'combat' || editSession.active
+                ? gameState.yaw + Math.PI
+                : Math.atan2(wishDir.x, wishDir.z);
+            const diff = Math.atan2(Math.sin(targetYaw - playerState.facingYaw), Math.cos(targetYaw - playerState.facingYaw));
+            playerState.facingYaw += diff * Math.min(1, dt * 16);
+        } else {
+            resolveHorizontalWallCollisions();
+            if (gameState.mode !== 'combat' || editSession.active) {
+                const targetYaw = gameState.yaw + Math.PI;
+                const diff = Math.atan2(Math.sin(targetYaw - playerState.facingYaw), Math.cos(targetYaw - playerState.facingYaw));
+                playerState.facingYaw += diff * Math.min(1, dt * 16);
+            }
+        }
+
+        // Gravity, Ceiling Bonk & Walkable Ramp/Floor/Cone surface snapping (sub-stepped to prevent fall tunneling)
+        playerState.velY += GRAVITY * dt;
+        const totalVertMove = playerState.velY * dt;
+        const vSteps = Math.max(1, Math.ceil(Math.abs(totalVertMove) / 0.20));
+        const vStepDelta = totalVertMove / vSteps;
+
+        for (let vs = 0; vs < vSteps; vs++) {
+            const prevY = playerState.pos.y;
+            playerState.pos.y += vStepDelta;
+
+            const lowestCeil = getLowestCeilingAbove(playerState.pos.x, prevY, playerState.pos.z);
+            if (playerState.velY > 0 && playerState.pos.y + PLAYER_HEIGHT > lowestCeil) {
+                playerState.pos.y = Math.max(prevY, lowestCeil - PLAYER_HEIGHT);
+                playerState.velY = 0;
+                break;
+            }
+
+            const groundSupportY = getSupportHeightAt(playerState.pos.x, playerState.pos.y, playerState.pos.z, prevY);
+            if (playerState.pos.y <= groundSupportY && playerState.velY <= 0) {
+                playerState.pos.y = groundSupportY;
+                playerState.velY = 0;
+                playerState.isGrounded = true;
+                break;
+            } else if (playerState.pos.y > groundSupportY + 0.08) {
+                playerState.isGrounded = false;
+            }
+        }
+
+        // Sync 3D Character Avatar
+        player.root.position.copy(playerState.pos);
+        player.root.rotation.y = playerState.facingYaw;
+        player.updateAnimation(dt, horizSpeed, playerState.isGrounded, isSprinting, gameState.mode, gameState.pitch);
+
+        // Broadcast local position/pose & interpolate remote friends
+        broadcastLocalPlayerState(false);
+        updateRemotePlayers(dt);
+
+        // Update Third-Person Camera
+        updateThirdPersonCamera();
+
+        // Continuous Pickaxe Swinging & Target HP HUD
+        if (gameState.locked && !editSession.active && gameState.mode === 'combat') {
+            if (gameState.isMouseDown) {
+                swingPickaxe();
+            }
+            updateTargetHpHud();
+        } else {
+            document.getElementById('target-hp-hud').classList.add('hidden');
+        }
+
+        // Animate hit wobble & crisp build placement pop-in on structures
+        for (const piece of placedBuilds) {
+            if (piece.spawnPulse > 0) {
+                piece.spawnPulse = Math.max(0, piece.spawnPulse - dt * 8.5);
+                const pop = 1 - piece.spawnPulse * 0.08;
+                piece.group.scale.set(pop, pop, pop);
+            } else if (piece.hitPulse > 0) {
+                piece.hitPulse = Math.max(0, piece.hitPulse - dt * 6);
+                const s = 1 - Math.sin(piece.hitPulse * Math.PI) * 0.035;
+                piece.group.scale.set(s, s, s);
+            } else if (piece.group.scale.x !== 1) {
+                piece.group.scale.set(1, 1, 1);
+            }
+        }
+        if (pickaxeState.weakPointMesh.visible) {
+            const pulse = 1 + Math.sin(now * 0.012) * 0.12;
+            pickaxeState.weakPointMesh.scale.set(pulse, pulse, pulse);
+        }
+        updateParticles(dt);
+
+        // Update Build Hologram Preview & Turbo Building
+        if (gameState.locked && !editSession.active && gameState.mode !== 'combat') {
+            const snap = computeBuildSnap(gameState.mode, gameState.yaw, gameState.pitch);
+            const isValid = canPlaceBuild(gameState.mode, snap.pos, snap.rotIndex);
+            previewGroup.position.copy(snap.pos);
+            previewGroup.rotation.y = snap.rotIndex * (Math.PI / 2);
+            setPreviewValidity(isValid);
+            previewGroup.visible = true;
+
+            if (isValid && gameState.isMouseDown && settings.turboBuild && now - gameState.lastBuildTime >= 45) {
+                tryPlaceBuild();
+                gameState.lastBuildTime = now;
+            }
+        } else {
+            previewGroup.visible = false;
+        }
+
+        renderer.render(scene, camera);
+    }
+
+    animate();
+}
+
+if (document.readyState === 'complete') {
+    initSimulator();
+} else {
+    window.addEventListener('load', initSimulator);
+}
+</script>
+</body>
+</html>
