@@ -6,6 +6,8 @@
     <title>Fortnite 3D Third-Person Building & Editing Simulator</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <!-- PeerJS for true P2P connection (No Database Required) -->
+    <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;900&display=swap" rel="stylesheet">
     <style>
         * { box-sizing: border-box; user-select: none; }
@@ -103,7 +105,7 @@
             </div>
             <div class="h-4 w-px bg-slate-700"></div>
             <div class="flex items-center gap-1.5">
-                <span id="hud-net-dot" class="inline-block w-2 h-2 rounded-full bg-amber-400"></span>
+                <span id="hud-net-dot" class="inline-block w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span>
                 <span class="text-slate-400 font-semibold">ROOM:</span>
                 <span id="hud-room-code" class="font-black text-sky-300 tracking-wider">LOBBY1</span>
                 <span id="hud-player-count" class="ml-1 bg-slate-800 text-emerald-300 px-1.5 py-0.5 rounded text-[11px] font-bold">1 Online</span>
@@ -267,10 +269,6 @@
                             </button>
                         </div>
                     </div>
-
-                    <div class="text-[11px] text-slate-400 break-all bg-slate-950/50 p-2.5 rounded-lg border border-slate-800">
-                        <span class="font-bold text-slate-300">Your Player ID:</span> <span id="mp-user-id">Signing in...</span>
-                    </div>
                 </div>
 
                 <div class="bg-slate-800/50 p-4 rounded-xl border border-slate-700/50 space-y-4">
@@ -427,26 +425,7 @@
     </div>
 </div>
 
-<script>
-    // Firebase Configuration. Replace these strings with the actual keys from your Firebase Console.
-    window.__firebase_config = JSON.stringify({
-        apiKey: "YOUR_API_KEY",
-        authDomain: "YOUR_PROJECT.firebaseapp.com",
-        projectId: "YOUR_PROJECT_ID",
-        storageBucket: "YOUR_PROJECT.appspot.com",
-        messagingSenderId: "YOUR_SENDER_ID",
-        appId: "YOUR_APP_ID"
-    });
-    
-    // A unique identifier to keep your app's data isolated in your database
-    window.__app_id = "fortnite-web-sim"; 
-</script>
-
 <script type="module">
-import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
-import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
-import { getFirestore, doc, setDoc, deleteDoc, onSnapshot, collection } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
-
 function initSimulator() {
     // =========================================================================
     // 1. CONFIGURATION & SETTINGS
@@ -556,7 +535,6 @@ function initSimulator() {
     // =========================================================================
     // 2. THREE.JS SCENE, LIGHTING & ARENA SETUP
     // =========================================================================
-    // Procedural Web Audio synthesizer (no external sound URLs)
     const SoundFX = (() => {
         let ctx = null;
         function getCtx() {
@@ -642,21 +620,6 @@ function initSimulator() {
     dirLight.shadow.camera.bottom = -shadowBound;
     dirLight.shadow.bias = -0.0005;
     scene.add(dirLight);
-    
-    function applyPerformanceMode(isPerf) {
-        // 1. Lower resolution (huge FPS boost on high-DPI screens)
-        renderer.setPixelRatio(isPerf ? 1 : Math.min(window.devicePixelRatio || 1, 2));
-        
-        // 2. Disable heavy shadows
-        dirLight.castShadow = !isPerf;
-        
-        // 3. Hide all black outlines (cuts draw calls in half)
-        scene.traverse(child => {
-            if (child.isLineSegments && child.material === buildEdgeLineMat) {
-                child.visible = !isPerf;
-            }
-        });
-    }
 
     // Freebuild Practice Floor & 4.0m Snap Grid
     const groundGeo = new THREE.PlaneGeometry(160, 160);
@@ -1051,15 +1014,25 @@ function initSimulator() {
         opacity: 0.9
     });
 
+    // =========================================================================
+    // PERFORMANCE MODE HANDLER (Fix for Crash)
+    // =========================================================================
+    function applyPerformanceMode(isPerfMode) {
+        if (typeof dirLight !== 'undefined') {
+            dirLight.castShadow = !isPerfMode;
+        }
+        if (typeof buildEdgeLineMat !== 'undefined') {
+            buildEdgeLineMat.visible = !isPerfMode;
+        }
+        if (typeof renderer !== 'undefined') {
+            renderer.setPixelRatio(isPerfMode ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+    }
+
     function addEdgeOutline(mesh, edgeMat = buildEdgeLineMat) {
         if (!mesh.geometry) return;
         const edges = new THREE.LineSegments(new THREE.EdgesGeometry(mesh.geometry, 28), edgeMat);
-        
-        // Automatically hide outlines on newly placed builds if Performance Mode is on
-        if (edgeMat === buildEdgeLineMat && settings.performanceMode) {
-            edges.visible = false;
-        }
-        
         mesh.add(edges);
     }
 
@@ -1729,6 +1702,7 @@ function initSimulator() {
             }
         }
     }
+    
     function removeSinglePiece(piece, skipNetworkSync = false) {
         if (editSession.active && editSession.piece === piece) {
             cancelEdit();
@@ -2159,7 +2133,7 @@ function initSimulator() {
     };
 
     const gameState = {
-        mode: 'combat', // 'combat' | 'wall' | 'floor' | 'ramp' | 'cone'
+        mode: 'combat',
         locked: false,
         yaw: 0,
         pitch: -0.15,
@@ -2170,27 +2144,30 @@ function initSimulator() {
     };
 
     // =========================================================================
-    // 7B. ONLINE MULTIPLAYER (FIRESTORE REAL-TIME SYNC & REMOTE AVATARS)
+    // 7B. ONLINE MULTIPLAYER (PEERJS TRUE P2P & REMOTE AVATARS)
     // =========================================================================
     const mpState = {
-        db: null,
-        auth: null,
-        user: null,
-        userId: null,
-        sessionId: crypto.randomUUID(),
-        appId: typeof __app_id !== 'undefined' ? __app_id : 'default-app-id',
+        peer: null,
+        connections: new Map(), // Used by Host to store connected clients
+        hostConnection: null,   // Used by Client to store connection to Host
+        isHost: false,
         roomCode: 'LOBBY1',
         playerName: 'Builder_' + Math.floor(100 + Math.random() * 900),
         accentColor: '#38bdf8',
-        lastBroadcastTime: 0,
-        lastSentPayloadKey: '',
-        unsubPlayers: null,
-        unsubBuilds: null,
-        remotePlayers: new Map()
+        remotePlayers: new Map(),
+        lastBroadcastTime: 0
     };
 
-    const nametagLayer = document.getElementById('remote-nametags');
+    function escapeHtml(str) {
+        return String(str || '').replace(/[&<>"']/g, s => ({
+            '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+        }[s]));
+    }
 
+    function generatePeerId(code) {
+        return `fn-sim-v1-${code.toLowerCase()}`;
+    }
+    
     function sanitizeRoomCode(raw) {
         const cleaned = (raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
         return cleaned || 'LOBBY1';
@@ -2224,7 +2201,7 @@ function initSimulator() {
                 <span class="w-2.5 h-2.5 rounded-full" style="background:${mpState.accentColor}"></span>
                 <span class="font-bold text-white">${escapeHtml(mpState.playerName)} <span class="text-sky-400">(You)</span></span>
             </div>
-            <span class="text-[10px] font-bold uppercase text-emerald-400">Host/Active</span>
+            <span class="text-[10px] font-bold uppercase text-emerald-400">${mpState.isHost ? 'Host' : 'Active'}</span>
         `;
         listEl.appendChild(selfRow);
 
@@ -2243,12 +2220,6 @@ function initSimulator() {
         });
     }
 
-    function escapeHtml(str) {
-        return String(str || '').replace(/[&<>"']/g, s => ({
-            '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-        }[s]));
-    }
-
     function removeRemotePlayer(uid) {
         const rp = mpState.remotePlayers.get(uid);
         if (!rp) return;
@@ -2257,6 +2228,7 @@ function initSimulator() {
             rp.nametagEl.parentNode.removeChild(rp.nametagEl);
         }
         mpState.remotePlayers.delete(uid);
+        updateMultiplayerHud();
     }
 
     function clearAllRemotePlayers() {
@@ -2265,46 +2237,165 @@ function initSimulator() {
         }
     }
 
+    function setupHost(roomCode) {
+        mpState.isHost = true;
+        mpState.roomCode = roomCode;
+        mpState.peer = new Peer(generatePeerId(roomCode));
+
+        mpState.peer.on('open', (id) => {
+            document.getElementById('mp-status-badge').textContent = 'Hosting Room';
+            document.getElementById('mp-status-badge').className = 'text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/30';
+            document.getElementById('hud-net-dot').className = 'inline-block w-2 h-2 rounded-full bg-emerald-400 animate-pulse';
+            updateMultiplayerHud();
+        });
+
+        mpState.peer.on('connection', (conn) => {
+            // Once connection is fully opened, beam existing builds to late-joiner
+            conn.on('open', () => {
+                mpState.connections.set(conn.peer, conn);
+                placedBuilds.forEach(piece => {
+                    conn.send({
+                        type: 'build_sync',
+                        piece: {
+                            id: piece.id,
+                            type: piece.type,
+                            x: piece.position.x, y: piece.position.y, z: piece.position.z,
+                            rotIndex: piece.rotIndex,
+                            tiles: piece.tiles,
+                            hp: piece.hp
+                        }
+                    });
+                });
+            });
+
+            conn.on('data', (data) => {
+                handleNetworkData(data, conn.peer);
+                // Host acts as server and relays data to other clients
+                mpState.connections.forEach((c, peerId) => {
+                    if (peerId !== conn.peer) c.send(data);
+                });
+            });
+
+            conn.on('close', () => {
+                mpState.connections.delete(conn.peer);
+                removeRemotePlayer(conn.peer);
+            });
+        });
+
+        mpState.peer.on('error', (err) => {
+            if(err.type === 'unavailable-id') {
+                 // Someone else is already hosting this room! Join them instead.
+                 mpState.peer.destroy();
+                 joinRoom(roomCode);
+            }
+        });
+    }
+
+    function joinRoom(roomCode) {
+        if (mpState.peer) {
+            mpState.peer.destroy();
+            clearAllRemotePlayers();
+            clearAllBuilds(true);
+        }
+
+        mpState.isHost = false;
+        mpState.roomCode = roomCode;
+        mpState.peer = new Peer(); 
+
+        mpState.peer.on('open', (id) => {
+            const conn = mpState.peer.connect(generatePeerId(roomCode));
+            mpState.hostConnection = conn;
+
+            conn.on('open', () => {
+                document.getElementById('mp-status-badge').textContent = 'Connected';
+                document.getElementById('mp-status-badge').className = 'text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-sky-500/20 text-sky-300 border border-sky-400/30';
+                document.getElementById('hud-net-dot').className = 'inline-block w-2 h-2 rounded-full bg-sky-400 animate-pulse';
+                updateMultiplayerHud();
+            });
+
+            conn.on('data', (data) => {
+                handleNetworkData(data, 'host');
+            });
+
+            conn.on('close', () => {
+                document.getElementById('mp-status-badge').textContent = 'Disconnected';
+                document.getElementById('mp-status-badge').className = 'text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-400/30';
+                document.getElementById('hud-net-dot').className = 'inline-block w-2 h-2 rounded-full bg-rose-500';
+                clearAllRemotePlayers();
+            });
+        });
+
+        mpState.peer.on('error', (err) => {
+            if (err.type === 'peer-unavailable') {
+                // Room is empty! Become the host.
+                mpState.peer.destroy();
+                setupHost(roomCode);
+            }
+        });
+    }
+
+    function hostRoom(roomCode) {
+        if (mpState.peer) {
+            mpState.peer.destroy();
+            clearAllRemotePlayers();
+            clearAllBuilds(true);
+        }
+        setupHost(roomCode);
+    }
+    
+    function initMultiplayer() {
+        joinRoom('LOBBY1');
+    }
+    
+    function broadcastNetworkData(data) {
+        if (mpState.isHost) {
+            mpState.connections.forEach(conn => conn.send(data));
+        } else if (mpState.hostConnection && mpState.hostConnection.open) {
+            mpState.hostConnection.send(data);
+        }
+    }
+
+    function handleNetworkData(data, senderId) {
+        if (data.type === 'player_state') {
+            updateRemotePlayerState(data);
+        } else if (data.type === 'build_sync') {
+            syncIncomingBuild(data.piece);
+        } else if (data.type === 'build_delete') {
+            removeIncomingBuild(data.buildId);
+        }
+    }
+    
     function syncBuildUpsert(piece) {
-        if (!mpState.db || !mpState.user) return;
-        const docId = `${mpState.roomCode}_${piece.id}`;
-        const ref = doc(mpState.db, 'artifacts', mpState.appId, 'public', 'data', 'fn_builds', docId);
-        setDoc(ref, {
-            roomCode: mpState.roomCode,
-            buildId: piece.id,
-            type: piece.type,
-            x: piece.position.x,
-            y: piece.position.y,
-            z: piece.position.z,
-            rotIndex: piece.rotIndex,
-            tiles: [...piece.tiles],
-            hp: piece.hp,
-            maxHp: piece.maxHp,
-            updatedBy: mpState.userId,
-            updatedAt: Date.now()
-        }).catch(() => {});
+        broadcastNetworkData({
+            type: 'build_sync',
+            piece: {
+                id: piece.id,
+                type: piece.type,
+                x: piece.position.x, y: piece.position.y, z: piece.position.z,
+                rotIndex: piece.rotIndex,
+                tiles: [...piece.tiles],
+                hp: piece.hp,
+                maxHp: piece.maxHp
+            }
+        });
     }
 
     function syncBuildDelete(buildId) {
-        if (!mpState.db || !mpState.user || !buildId) return;
-        const docId = `${mpState.roomCode}_${buildId}`;
-        const ref = doc(mpState.db, 'artifacts', mpState.appId, 'public', 'data', 'fn_builds', docId);
-        deleteDoc(ref).catch(() => {});
+        broadcastNetworkData({
+            type: 'build_delete',
+            buildId: buildId
+        });
     }
 
     function broadcastLocalPlayerState(force = false) {
-        if (!mpState.db || !mpState.user) return;
         const now = performance.now();
         const interval = gameState.locked ? 75 : 650;
         if (!force && now - mpState.lastBroadcastTime < interval) return;
         mpState.lastBroadcastTime = now;
 
-        const docId = `${mpState.roomCode}_${mpState.sessionId}`;
-        const ref = doc(mpState.db, 'artifacts', mpState.appId, 'public', 'data', 'fn_players', docId);
-        setDoc(ref, {
-            roomCode: mpState.roomCode,
-            uid: mpState.userId,
-            sessionId: mpState.sessionId,
+        broadcastNetworkData({
+            type: 'player_state',
+            uid: mpState.peer ? mpState.peer.id : 'unknown',
             name: mpState.playerName,
             accentColor: mpState.accentColor,
             x: Number(playerState.pos.x.toFixed(3)),
@@ -2314,202 +2405,117 @@ function initSimulator() {
             pitch: Number(gameState.pitch.toFixed(3)),
             isGrounded: playerState.isGrounded,
             mode: gameState.mode,
-            swingNonce: gameState.swingNonce,
-            lastSeen: Date.now()
-        }).catch(() => {});
+            swingNonce: gameState.swingNonce
+        });
     }
 
-    function subscribeToRoom(roomCode) {
-        if (!mpState.db || !mpState.user) return;
+    function updateRemotePlayerState(data) {
+        const sid = data.uid;
+        if (!sid || sid === (mpState.peer ? mpState.peer.id : '')) return;
 
-        // Clean up previous room listeners and local/remote state
-        if (mpState.unsubPlayers) { mpState.unsubPlayers(); mpState.unsubPlayers = null; }
-        if (mpState.unsubBuilds) { mpState.unsubBuilds(); mpState.unsubBuilds = null; }
+        let rp = mpState.remotePlayers.get(sid);
+        if (!rp) {
+            const avatar = new PlayerCharacter(data.accentColor || '#10b981');
+            avatar.root.position.set(data.x || 0, data.y || 0, data.z || 0);
+            avatar.root.rotation.y = data.facingYaw || 0;
 
-        // Remove old presence doc
-        const oldPlayerDoc = doc(mpState.db, 'artifacts', mpState.appId, 'public', 'data', 'fn_players', `${mpState.roomCode}_${mpState.sessionId}`);
-        deleteDoc(oldPlayerDoc).catch(() => {});
+            const tag = document.createElement('div');
+            tag.className = 'fixed -translate-x-1/2 -translate-y-full px-2.5 py-0.5 rounded-full bg-slate-950/80 border border-slate-600/80 text-white text-[11px] font-extrabold shadow-md whitespace-nowrap flex items-center gap-1.5';
+            document.getElementById('remote-nametags').appendChild(tag);
 
-        mpState.roomCode = sanitizeRoomCode(roomCode);
-        clearAllRemotePlayers();
-        clearAllBuilds(true);
-        updateMultiplayerHud();
-        broadcastLocalPlayerState(true);
-
-        // 1. Subscribe to players collection (RULE 1 & RULE 2 compliant: simple collection() query, filter in JS)
-        const playersCol = collection(mpState.db, 'artifacts', mpState.appId, 'public', 'data', 'fn_players');
-        mpState.unsubPlayers = onSnapshot(playersCol, (snapshot) => {
-            const now = Date.now();
-            const seenIds = new Set();
-
-            snapshot.forEach((docSnap) => {
-                const data = docSnap.data();
-                if (!data || data.roomCode !== mpState.roomCode) return;
-                const sid = data.sessionId || data.uid;
-                if (!sid || sid === mpState.sessionId) return;
-                // Ignore stale disconnected sessions (> 25s old)
-                if (data.lastSeen && now - data.lastSeen > 25000) return;
-
-                seenIds.add(sid);
-                let rp = mpState.remotePlayers.get(sid);
-                if (!rp) {
-                    const avatar = new PlayerCharacter(data.accentColor || '#10b981');
-                    avatar.root.position.set(data.x || 0, data.y || 0, data.z || 0);
-                    avatar.root.rotation.y = data.facingYaw || 0;
-
-                    const tag = document.createElement('div');
-                    tag.className = 'fixed -translate-x-1/2 -translate-y-full px-2.5 py-0.5 rounded-full bg-slate-950/80 border border-slate-600/80 text-white text-[11px] font-extrabold shadow-md whitespace-nowrap flex items-center gap-1.5';
-                    nametagLayer.appendChild(tag);
-
-                    rp = {
-                        uid: sid,
-                        name: data.name || 'Friend',
-                        accentColor: data.accentColor || '#10b981',
-                        avatar,
-                        nametagEl: tag,
-                        targetPos: new THREE.Vector3(data.x || 0, data.y || 0, data.z || 0),
-                        currentPos: new THREE.Vector3(data.x || 0, data.y || 0, data.z || 0),
-                        targetYaw: data.facingYaw || 0,
-                        currentYaw: data.facingYaw || 0,
-                        pitch: data.pitch || 0,
-                        isGrounded: data.isGrounded !== false,
-                        mode: data.mode || 'combat',
-                        lastSwingNonce: data.swingNonce || 0
-                    };
-                    mpState.remotePlayers.set(sid, rp);
-                }
-
-                rp.name = data.name || 'Friend';
-                if (rp.accentColor !== (data.accentColor || '#10b981')) {
-                    rp.accentColor = data.accentColor || '#10b981';
-                    rp.avatar.setAccentColor(rp.accentColor);
-                }
-                rp.targetPos.set(data.x || 0, data.y || 0, data.z || 0);
-                rp.targetYaw = data.facingYaw || 0;
-                rp.pitch = data.pitch || 0;
-                rp.isGrounded = data.isGrounded !== false;
-                if (rp.mode !== (data.mode || 'combat')) {
-                    rp.mode = data.mode || 'combat';
-                    rp.avatar.setToolMode(rp.mode);
-                }
-                if ((data.swingNonce || 0) > rp.lastSwingNonce) {
-                    rp.lastSwingNonce = data.swingNonce;
-                    rp.avatar.triggerSwing();
-                }
-                rp.nametagEl.innerHTML = `<span class="inline-block w-2 h-2 rounded-full" style="background:${escapeHtml(rp.accentColor)}"></span><span>${escapeHtml(rp.name)}</span>`;
-            });
-
-            for (const uid of Array.from(mpState.remotePlayers.keys())) {
-                if (!seenIds.has(uid)) {
-                    removeRemotePlayer(uid);
-                }
-            }
+            rp = {
+                uid: sid,
+                name: data.name || 'Friend',
+                accentColor: data.accentColor || '#10b981',
+                avatar,
+                nametagEl: tag,
+                targetPos: new THREE.Vector3(data.x || 0, data.y || 0, data.z || 0),
+                currentPos: new THREE.Vector3(data.x || 0, data.y || 0, data.z || 0),
+                targetYaw: data.facingYaw || 0,
+                currentYaw: data.facingYaw || 0,
+                pitch: data.pitch || 0,
+                isGrounded: data.isGrounded !== false,
+                mode: data.mode || 'combat',
+                lastSwingNonce: data.swingNonce || 0,
+                lastSeen: performance.now()
+            };
+            mpState.remotePlayers.set(sid, rp);
             updateMultiplayerHud();
-        }, (err) => {
-            console.warn('Players sync warning:', err);
-        });
+        }
 
-        // 2. Subscribe to shared builds collection (RULE 1 & RULE 2 compliant)
-        const buildsCol = collection(mpState.db, 'artifacts', mpState.appId, 'public', 'data', 'fn_builds');
-        mpState.unsubBuilds = onSnapshot(buildsCol, (snapshot) => {
-            const activeBuildIds = new Set();
-
-            snapshot.forEach((docSnap) => {
-                const data = docSnap.data();
-                if (!data || data.roomCode !== mpState.roomCode || !data.buildId) return;
-                activeBuildIds.add(data.buildId);
-
-                let existing = placedBuilds.find(b => b.id === data.buildId);
-                if (!existing) {
-                    const pos = new THREE.Vector3(data.x || 0, data.y || 0, data.z || 0);
-                    const key = getCellKey(data.type, pos.x, pos.y, pos.z, data.rotIndex || 0);
-                    if (!buildMap.has(key)) {
-                        const piece = new BuildPiece(data.type, pos, data.rotIndex || 0, data.buildId);
-                        if (Array.isArray(data.tiles) && data.tiles.length === piece.tiles.length) {
-                            piece.tiles = [...data.tiles];
-                            piece.rebuildGeometry();
-                        }
-                        piece.hp = typeof data.hp === 'number' ? data.hp : 150;
-                        placedBuilds.push(piece);
-                        buildMap.set(key, piece);
-                    }
-                } else {
-                    const tilesChanged = Array.isArray(data.tiles) &&
-                        data.tiles.length === existing.tiles.length &&
-                        data.tiles.some((v, idx) => v !== existing.tiles[idx]);
-                    if (tilesChanged) {
-                        existing.tiles = [...data.tiles];
-                        existing.rebuildGeometry();
-                    }
-                    if (typeof data.hp === 'number' && data.hp !== existing.hp) {
-                        if (data.hp < existing.hp) existing.hitPulse = 1.0;
-                        existing.hp = data.hp;
-                    }
-                }
-            });
-
-            // Remove builds deleted by other players
-            for (let i = placedBuilds.length - 1; i >= 0; i--) {
-                const p = placedBuilds[i];
-                if (!activeBuildIds.has(p.id)) {
-                    removeSinglePiece(p, true);
-                }
-            }
-            document.getElementById('hud-builds').textContent = placedBuilds.length;
-        }, (err) => {
-            console.warn('Builds sync warning:', err);
-        });
+        rp.lastSeen = performance.now();
+        rp.name = data.name || 'Friend';
+        if (rp.accentColor !== (data.accentColor || '#10b981')) {
+            rp.accentColor = data.accentColor || '#10b981';
+            rp.avatar.setAccentColor(rp.accentColor);
+        }
+        rp.targetPos.set(data.x || 0, data.y || 0, data.z || 0);
+        rp.targetYaw = data.facingYaw || 0;
+        rp.pitch = data.pitch || 0;
+        rp.isGrounded = data.isGrounded !== false;
+        
+        if (rp.mode !== (data.mode || 'combat')) {
+            rp.mode = data.mode || 'combat';
+            rp.avatar.setToolMode(rp.mode);
+        }
+        if ((data.swingNonce || 0) > rp.lastSwingNonce) {
+            rp.lastSwingNonce = data.swingNonce;
+            rp.avatar.triggerSwing();
+        }
+        rp.nametagEl.innerHTML = `<span class="inline-block w-2 h-2 rounded-full" style="background:${escapeHtml(rp.accentColor)}"></span><span>${escapeHtml(rp.name)}</span>`;
     }
 
-    async function initMultiplayer() {
-        const statusBadge = document.getElementById('mp-status-badge');
-        const netDot = document.getElementById('hud-net-dot');
-        try {
-            const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
-            if (!firebaseConfig || !firebaseConfig.projectId || firebaseConfig.projectId === "YOUR_PROJECT_ID") {
-                if (statusBadge) statusBadge.textContent = 'Offline (Setup Firebase)';
-                return;
-            }
-            const app = initializeApp(firebaseConfig);
-            mpState.auth = getAuth(app);
-            mpState.db = getFirestore(app);
-
-            // RULE 3: Authenticate FIRST before any Firestore operations
-            if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
-                await signInWithCustomToken(mpState.auth, __initial_auth_token);
-            } else {
-                await signInAnonymously(mpState.auth);
-            }
-
-            mpState.user = mpState.auth.currentUser;
-            mpState.userId = mpState.user?.uid || crypto.randomUUID();
-
-            document.getElementById('mp-user-id').textContent = mpState.userId;
-            if (statusBadge) {
-                statusBadge.textContent = 'Online Connected';
-                statusBadge.className = 'text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/30';
-            }
-            if (netDot) {
-                netDot.className = 'inline-block w-2 h-2 rounded-full bg-emerald-400 animate-pulse';
-            }
-
-            subscribeToRoom('LOBBY1');
-
-            window.addEventListener('beforeunload', () => {
-                if (mpState.db && mpState.user) {
-                    const ref = doc(mpState.db, 'artifacts', mpState.appId, 'public', 'data', 'fn_players', `${mpState.roomCode}_${mpState.sessionId}`);
-                    deleteDoc(ref).catch(() => {});
+    function syncIncomingBuild(data) {
+        let existing = placedBuilds.find(b => b.id === data.id);
+        if (!existing) {
+            const pos = new THREE.Vector3(data.x || 0, data.y || 0, data.z || 0);
+            const key = getCellKey(data.type, pos.x, pos.y, pos.z, data.rotIndex || 0);
+            if (!buildMap.has(key)) {
+                const piece = new BuildPiece(data.type, pos, data.rotIndex || 0, data.id);
+                if (Array.isArray(data.tiles) && data.tiles.length === piece.tiles.length) {
+                    piece.tiles = [...data.tiles];
+                    piece.rebuildGeometry();
                 }
-            });
-        } catch (err) {
-            console.warn('Multiplayer initialization fallback:', err);
-            if (statusBadge) statusBadge.textContent = 'Offline Fallback';
+                piece.hp = typeof data.hp === 'number' ? data.hp : 150;
+                placedBuilds.push(piece);
+                buildMap.set(key, piece);
+            }
+        } else {
+            const tilesChanged = Array.isArray(data.tiles) &&
+                data.tiles.length === existing.tiles.length &&
+                data.tiles.some((v, idx) => v !== existing.tiles[idx]);
+            if (tilesChanged) {
+                existing.tiles = [...data.tiles];
+                existing.rebuildGeometry();
+            }
+            if (typeof data.hp === 'number' && data.hp !== existing.hp) {
+                if (data.hp < existing.hp) existing.hitPulse = 1.0;
+                existing.hp = data.hp;
+            }
         }
+        document.getElementById('hud-builds').textContent = placedBuilds.length;
+    }
+
+    function removeIncomingBuild(buildId) {
+        for (let i = placedBuilds.length - 1; i >= 0; i--) {
+            const p = placedBuilds[i];
+            if (p.id === buildId) {
+                removeSinglePiece(p, true);
+            }
+        }
+        document.getElementById('hud-builds').textContent = placedBuilds.length;
     }
 
     function updateRemotePlayers(dt) {
         const tempProj = new THREE.Vector3();
-        mpState.remotePlayers.forEach(rp => {
+        const now = performance.now();
+        mpState.remotePlayers.forEach((rp, uid) => {
+            // Remove players we haven't heard from in 10 seconds (Disconnected without proper close)
+            if (now - rp.lastSeen > 10000) {
+                removeRemotePlayer(uid);
+                return;
+            }
+
             const prevPos = rp.currentPos.clone();
             rp.currentPos.lerp(rp.targetPos, Math.min(1, dt * 14));
             const moveSpeed = rp.currentPos.distanceTo(prevPos) / Math.max(dt, 0.001);
@@ -2535,6 +2541,448 @@ function initSimulator() {
             }
         });
     }
+
+    // =========================================================================
+    // 8. UI, MODE SWITCHING & SETTINGS PANEL
+    // =========================================================================
+    const menuOverlay = document.getElementById('menu-overlay');
+    const crosshairEl = document.getElementById('crosshair');
+
+    function updateCrosshair() {
+        crosshairEl.className = '';
+        if (editSession.active) {
+            crosshairEl.classList.add('ch-edit');
+        } else if (gameState.mode === 'combat') {
+            crosshairEl.classList.add('ch-combat');
+        } else {
+            crosshairEl.classList.add('ch-build');
+        }
+    }
+
+    function switchMode(newMode) {
+        if (editSession.active) {
+            cancelEdit();
+        }
+        gameState.mode = newMode;
+        player.setToolMode(newMode);
+
+        ['combat', 'wall', 'floor', 'ramp', 'cone'].forEach(slot => {
+            const el = document.getElementById(`slot-${slot}`);
+            if (el) {
+                el.classList.toggle('active', slot === newMode);
+            }
+        });
+
+        if (newMode !== 'combat') {
+            rebuildPreviewMesh(newMode);
+            clearWeakPoint();
+        } else {
+            previewGroup.visible = false;
+        }
+
+        updateCrosshair();
+    }
+
+    function openMenu() {
+        gameState.isMouseDown = false;
+        if (document.pointerLockElement) {
+            document.exitPointerLock();
+        }
+        menuOverlay.classList.remove('hidden');
+    }
+
+    function lockPointerAndPlay() {
+        menuOverlay.classList.add('hidden');
+        const lockPromise = renderer.domElement.requestPointerLock();
+        if (lockPromise !== undefined) {
+            lockPromise.catch(err => {
+                console.warn('Pointer lock error (likely requested too quickly):', err);
+                menuOverlay.classList.remove('hidden');
+            });
+        }
+    }
+
+    document.addEventListener('pointerlockchange', () => {
+        gameState.locked = document.pointerLockElement === renderer.domElement;
+        if (!gameState.locked) {
+            gameState.isMouseDown = false;
+            menuOverlay.classList.remove('hidden');
+        } else {
+            menuOverlay.classList.add('hidden');
+        }
+    });
+
+    function initSettingsUI() {
+        const sensXInput = document.getElementById('set-sensX');
+        const sensYInput = document.getElementById('set-sensY');
+        const buildMultInput = document.getElementById('set-buildMult');
+        const editMultInput = document.getElementById('set-editMult');
+        const fovInput = document.getElementById('set-fov');
+        const shoulderInput = document.getElementById('set-shoulder');
+        const camDistInput = document.getElementById('set-camDist');
+
+        const confirmRelChk = document.getElementById('set-confirmRelease');
+        const turboChk = document.getElementById('set-turboBuild');
+        const disablePreChk = document.getElementById('set-disablePreEdit');
+        const invertYChk = document.getElementById('set-invertY');
+        const perfModeChk = document.getElementById('set-performanceMode');
+
+        function syncSlidersFromSettings() {
+            sensXInput.value = settings.sensX;
+            document.getElementById('val-sensX').textContent = `${settings.sensX.toFixed(1)}%`;
+
+            sensYInput.value = settings.sensY;
+            document.getElementById('val-sensY').textContent = `${settings.sensY.toFixed(1)}%`;
+
+            buildMultInput.value = settings.buildMult;
+            document.getElementById('val-buildMult').textContent = `${settings.buildMult.toFixed(2)}x`;
+
+            editMultInput.value = settings.editMult;
+            document.getElementById('val-editMult').textContent = `${settings.editMult.toFixed(2)}x`;
+
+            fovInput.value = settings.fov;
+            document.getElementById('val-fov').textContent = `${settings.fov}°`;
+            camera.fov = settings.fov;
+            camera.updateProjectionMatrix();
+
+            shoulderInput.value = settings.shoulderOffset;
+            document.getElementById('val-shoulder').textContent = `${settings.shoulderOffset.toFixed(2)}m`;
+
+            camDistInput.value = settings.camDistance;
+            document.getElementById('val-camDist').textContent = `${settings.camDistance.toFixed(1)}m`;
+
+            confirmRelChk.checked = settings.confirmOnRelease;
+            turboChk.checked = settings.turboBuild;
+            disablePreChk.checked = settings.disablePreEdits;
+            invertYChk.checked = settings.invertY;
+            
+            perfModeChk.checked = settings.performanceMode;
+            applyPerformanceMode(settings.performanceMode);
+        }
+
+        syncSlidersFromSettings();
+
+        sensXInput.addEventListener('input', e => {
+            settings.sensX = parseFloat(e.target.value);
+            document.getElementById('val-sensX').textContent = `${settings.sensX.toFixed(1)}%`;
+            saveSettings();
+        });
+
+        sensYInput.addEventListener('input', e => {
+            settings.sensY = parseFloat(e.target.value);
+            document.getElementById('val-sensY').textContent = `${settings.sensY.toFixed(1)}%`;
+            saveSettings();
+        });
+
+        buildMultInput.addEventListener('input', e => {
+            settings.buildMult = parseFloat(e.target.value);
+            document.getElementById('val-buildMult').textContent = `${settings.buildMult.toFixed(2)}x`;
+            saveSettings();
+        });
+
+        editMultInput.addEventListener('input', e => {
+            settings.editMult = parseFloat(e.target.value);
+            document.getElementById('val-editMult').textContent = `${settings.editMult.toFixed(2)}x`;
+            saveSettings();
+        });
+
+        fovInput.addEventListener('input', e => {
+            settings.fov = parseInt(e.target.value, 10);
+            document.getElementById('val-fov').textContent = `${settings.fov}°`;
+            camera.fov = settings.fov;
+            camera.updateProjectionMatrix();
+            saveSettings();
+        });
+
+        shoulderInput.addEventListener('input', e => {
+            settings.shoulderOffset = parseFloat(e.target.value);
+            document.getElementById('val-shoulder').textContent = `${settings.shoulderOffset.toFixed(2)}m`;
+            saveSettings();
+        });
+
+        camDistInput.addEventListener('input', e => {
+            settings.camDistance = parseFloat(e.target.value);
+            document.getElementById('val-camDist').textContent = `${settings.camDistance.toFixed(1)}m`;
+            saveSettings();
+        });
+
+        confirmRelChk.addEventListener('change', e => { settings.confirmOnRelease = e.target.checked; saveSettings(); });
+        turboChk.addEventListener('change', e => { settings.turboBuild = e.target.checked; saveSettings(); });
+        disablePreChk.addEventListener('change', e => { settings.disablePreEdits = e.target.checked; saveSettings(); });
+        invertYChk.addEventListener('change', e => { settings.invertY = e.target.checked; saveSettings(); });
+        
+        perfModeChk.addEventListener('change', e => { 
+            settings.performanceMode = e.target.checked; 
+            applyPerformanceMode(settings.performanceMode);
+            saveSettings(); 
+        });
+
+        // Tabs
+        document.querySelectorAll('.tab-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                document.querySelectorAll('.tab-btn').forEach(b => {
+                    b.classList.remove('border-sky-400', 'text-sky-400');
+                    b.classList.add('border-transparent', 'text-slate-400');
+                });
+                btn.classList.remove('border-transparent', 'text-slate-400');
+                btn.classList.add('border-sky-400', 'text-sky-400');
+
+                const targetTab = btn.dataset.tab;
+                document.querySelectorAll('.tab-panel').forEach(panel => {
+                    panel.classList.toggle('hidden', panel.id !== `tab-${targetTab}`);
+                });
+            });
+        });
+
+        // Keybind Grid
+        let listeningAction = null;
+        const keybindGrid = document.getElementById('keybind-grid');
+
+        function renderKeybindGrid() {
+            keybindGrid.innerHTML = '';
+            Object.keys(ACTION_LABELS).forEach(action => {
+                const row = document.createElement('div');
+                row.className = 'flex items-center justify-between bg-slate-800/60 px-4 py-2.5 rounded-xl border border-slate-700/50';
+
+                const label = document.createElement('span');
+                label.className = 'text-xs sm:text-sm font-semibold text-slate-200';
+                label.textContent = ACTION_LABELS[action];
+
+                const btn = document.createElement('button');
+                btn.className = 'min-w-[92px] px-3 py-1.5 rounded-lg text-xs font-black tracking-wider transition cursor-pointer ' +
+                    (listeningAction === action
+                        ? 'bg-amber-400 text-slate-950 animate-pulse'
+                        : 'bg-slate-900 hover:bg-slate-700 text-sky-400 border border-slate-600');
+                btn.textContent = listeningAction === action ? 'PRESS KEY...' : formatKeyCode(settings.binds[action]);
+
+                btn.addEventListener('click', e => {
+                    e.stopPropagation();
+                    listeningAction = action;
+                    renderKeybindGrid();
+                });
+
+                row.appendChild(label);
+                row.appendChild(btn);
+                keybindGrid.appendChild(row);
+            });
+        }
+
+        renderKeybindGrid();
+        updateBindLabels();
+
+        window.addEventListener('keydown', e => {
+            if (!listeningAction) return;
+            e.preventDefault();
+            e.stopPropagation();
+            if (e.code !== 'Escape') {
+                settings.binds[listeningAction] = e.code;
+                saveSettings();
+            }
+            listeningAction = null;
+            renderKeybindGrid();
+        }, true);
+
+        window.addEventListener('mousedown', e => {
+            if (!listeningAction) return;
+            if (e.button === 0) return; // Keep LMB for clicking UI buttons
+            e.preventDefault();
+            e.stopPropagation();
+            settings.binds[listeningAction] = `Mouse${e.button}`;
+            saveSettings();
+            listeningAction = null;
+            renderKeybindGrid();
+        }, true);
+
+        document.getElementById('btn-reset-binds').addEventListener('click', () => {
+            settings.binds = { ...DEFAULT_SETTINGS.binds };
+            saveSettings();
+            renderKeybindGrid();
+        });
+
+        document.getElementById('btn-play').addEventListener('click', lockPointerAndPlay);
+        document.getElementById('btn-open-settings').addEventListener('click', openMenu);
+        document.getElementById('btn-clear-hud').addEventListener('click', () => clearAllBuilds(false));
+        document.getElementById('btn-clear-menu').addEventListener('click', () => clearAllBuilds(false));
+
+        // Multiplayer UI Controls
+        document.getElementById('btn-copy-room-hud').addEventListener('click', () => copyTextToClipboard(mpState.roomCode));
+        document.getElementById('btn-copy-room-menu').addEventListener('click', () => copyTextToClipboard(mpState.roomCode));
+
+        document.getElementById('btn-create-private-room').addEventListener('click', () => {
+            const newCode = generatePrivateRoomCode();
+            hostRoom(newCode);
+            showToast(`Created Private Room: ${newCode}`);
+        });
+
+        document.getElementById('btn-join-room').addEventListener('click', () => {
+            const input = document.getElementById('mp-join-input');
+            const code = sanitizeRoomCode(input.value);
+            input.value = code;
+            joinRoom(code);
+            showToast(`Joining Room: ${code}...`);
+        });
+
+        const nameInput = document.getElementById('mp-name-input');
+        nameInput.value = mpState.playerName;
+        nameInput.addEventListener('input', e => {
+            mpState.playerName = e.target.value.trim() || 'Builder';
+            updateMultiplayerHud();
+            broadcastLocalPlayerState(true);
+        });
+
+        const colorPicker = document.getElementById('mp-color-picker');
+        AVATAR_COLORS.forEach(c => {
+            const swatch = document.createElement('button');
+            swatch.type = 'button';
+            swatch.title = c.name;
+            swatch.className = 'w-6 h-6 rounded-full border-2 transition transform hover:scale-110 cursor-pointer ' +
+                (c.hex === mpState.accentColor ? 'border-white scale-110' : 'border-slate-700');
+            swatch.style.backgroundColor = c.hex;
+            swatch.addEventListener('click', () => {
+                mpState.accentColor = c.hex;
+                player.setAccentColor(c.hex);
+                colorPicker.querySelectorAll('button').forEach(b => b.className = 'w-6 h-6 rounded-full border-2 border-slate-700 transition transform hover:scale-110 cursor-pointer');
+                swatch.className = 'w-6 h-6 rounded-full border-2 border-white scale-110 transition transform hover:scale-110 cursor-pointer';
+                updateMultiplayerHud();
+                broadcastLocalPlayerState(true);
+            });
+            colorPicker.appendChild(swatch);
+        });
+    }
+
+    initSettingsUI();
+    initMultiplayer();
+
+    // =========================================================================
+    // 9. INPUT HANDLING (MOUSE LOOK, KEYBINDS & TURBO BUILDING)
+    // =========================================================================
+    window.addEventListener('contextmenu', e => e.preventDefault());
+
+    window.addEventListener('mousemove', e => {
+        if (!gameState.locked) return;
+
+        let mult = 1.0;
+        if (editSession.active) mult = settings.editMult;
+        else if (gameState.mode !== 'combat') mult = settings.buildMult;
+
+        const sensScaleX = (settings.sensX / 100) * 0.022 * mult;
+        const sensScaleY = (settings.sensY / 100) * 0.022 * mult;
+
+        gameState.yaw -= e.movementX * sensScaleX;
+        const yDir = settings.invertY ? 1 : -1;
+        gameState.pitch = THREE.MathUtils.clamp(
+            gameState.pitch + e.movementY * sensScaleY * yDir,
+            -Math.PI * 0.45,
+            Math.PI * 0.45
+        );
+
+        if (editSession.active && editSession.isDragging) {
+            const idx = getHoveredEditTileIndex();
+            if (idx !== -1 && editSession.tempTiles[idx] !== editSession.dragTargetState) {
+                editSession.tempTiles[idx] = editSession.dragTargetState;
+                updateEditGridVisuals();
+            }
+        }
+    });
+
+    function triggerActionByCode(code) {
+        if (code === settings.binds.combat) {
+            switchMode('combat');
+        } else if (code === settings.binds.wall) {
+            switchMode('wall');
+        } else if (code === settings.binds.floor) {
+            switchMode('floor');
+        } else if (code === settings.binds.ramp) {
+            switchMode('ramp');
+        } else if (code === settings.binds.cone) {
+            switchMode('cone');
+        } else if (code === settings.binds.edit) {
+            if (editSession.active) {
+                confirmEdit();
+            } else {
+                enterEditMode();
+            }
+        } else if (code === settings.binds.resetEdit && editSession.active) {
+            resetCurrentEdit();
+        } else if (code === settings.binds.clearBuilds) {
+            clearAllBuilds();
+        } else if (code === settings.binds.jump && playerState.isGrounded) {
+            playerState.velY = JUMP_VEL;
+            playerState.isGrounded = false;
+        }
+    }
+
+    window.addEventListener('keydown', e => {
+        if (e.code === 'Tab') {
+            e.preventDefault();
+            if (gameState.locked) openMenu();
+            else lockPointerAndPlay();
+            return;
+        }
+
+        if (!gameState.locked) return;
+        gameState.keysPressed.add(e.code);
+
+        if (!e.repeat) {
+            triggerActionByCode(e.code);
+        }
+    });
+
+    window.addEventListener('keyup', e => {
+        gameState.keysPressed.delete(e.code);
+    });
+
+    window.addEventListener('mousedown', e => {
+        if (!gameState.locked) return;
+
+        if (e.button === 0) {
+            gameState.isMouseDown = true;
+
+            if (editSession.active) {
+                const idx = getHoveredEditTileIndex();
+                if (idx !== -1) {
+                    editSession.isDragging = true;
+                    editSession.dragTargetState = !editSession.tempTiles[idx];
+                    editSession.tempTiles[idx] = editSession.dragTargetState;
+                    updateEditGridVisuals();
+                }
+            } else if (gameState.mode !== 'combat') {
+                tryPlaceBuild();
+                gameState.lastBuildTime = performance.now();
+            } else {
+                gameState.swingNonce++;
+                swingPickaxe();
+                broadcastLocalPlayerState(true);
+            }
+        } else {
+            triggerActionByCode(`Mouse${e.button}`);
+        }
+    });
+
+    window.addEventListener('mouseup', e => {
+        if (e.button === 0) {
+            gameState.isMouseDown = false;
+            if (editSession.active && editSession.isDragging) {
+                editSession.isDragging = false;
+                if (settings.confirmOnRelease) {
+                    confirmEdit();
+                }
+            }
+        }
+    });
+
+    window.addEventListener('resize', () => {
+        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    // =========================================================================
+    // 10. MAIN SIMULATION LOOP
+    // =========================================================================
+    let lastFrameTime = performance.now();
+    let fpsFrames = 0;
+    let fpsLastCheck = performance.now();
 
     function worldToLocalPiece(wx, wz, piece) {
         const dx = wx - piece.position.x;
@@ -2805,37 +3253,6 @@ function initSimulator() {
         }
     }
 
-    function resolveCeilingCollisions() {
-        if (playerState.velY <= 0) return;
-        const halfW = GRID_SIZE / 2;
-        const headY = playerState.pos.y + PLAYER_HEIGHT;
-
-        for (const piece of placedBuilds) {
-            if (piece.type !== 'floor' && piece.type !== 'cone') continue;
-
-            const { lx, lz } = worldToLocalPiece(playerState.pos.x, playerState.pos.z, piece);
-            if (Math.abs(lx) > halfW - 0.05 || Math.abs(lz) > halfW - 0.05) continue;
-
-            if (piece.type === 'floor') {
-                const c = lx < 0 ? 0 : 1;
-                const r = lz < 0 ? 0 : 1;
-                if (!piece.tiles[r * 2 + c]) continue;
-
-                const ceilingY = piece.position.y - 0.08;
-                if (playerState.pos.y < ceilingY && headY > ceilingY) {
-                    playerState.pos.y = ceilingY - PLAYER_HEIGHT;
-                    playerState.velY = 0;
-                }
-            } else if (piece.type === 'cone') {
-                const ceilingY = piece.position.y;
-                if (playerState.pos.y < ceilingY && headY > ceilingY) {
-                    playerState.pos.y = ceilingY - PLAYER_HEIGHT;
-                    playerState.velY = 0;
-                }
-            }
-        }
-    }
-
     const camRaycaster = new THREE.Raycaster();
 
     function updateThirdPersonCamera() {
@@ -2880,449 +3297,6 @@ function initSimulator() {
         const lookTarget = shoulderPivot.clone().addScaledVector(backDir, -12);
         camera.lookAt(lookTarget);
     }
-
-    // =========================================================================
-    // 8. UI, MODE SWITCHING & SETTINGS PANEL
-    // =========================================================================
-    const menuOverlay = document.getElementById('menu-overlay');
-    const crosshairEl = document.getElementById('crosshair');
-
-    function updateCrosshair() {
-        crosshairEl.className = '';
-        if (editSession.active) {
-            crosshairEl.classList.add('ch-edit');
-        } else if (gameState.mode === 'combat') {
-            crosshairEl.classList.add('ch-combat');
-        } else {
-            crosshairEl.classList.add('ch-build');
-        }
-    }
-
-    function switchMode(newMode) {
-        if (editSession.active) {
-            cancelEdit();
-        }
-        gameState.mode = newMode;
-        player.setToolMode(newMode);
-
-        ['combat', 'wall', 'floor', 'ramp', 'cone'].forEach(slot => {
-            const el = document.getElementById(`slot-${slot}`);
-            if (el) {
-                el.classList.toggle('active', slot === newMode);
-            }
-        });
-
-        if (newMode !== 'combat') {
-            rebuildPreviewMesh(newMode);
-            clearWeakPoint();
-        } else {
-            previewGroup.visible = false;
-        }
-
-        updateCrosshair();
-    }
-
-    function openMenu() {
-        gameState.isMouseDown = false;
-        if (document.pointerLockElement) {
-            document.exitPointerLock();
-        }
-        menuOverlay.classList.remove('hidden');
-    }
-
-    function lockPointerAndPlay() {
-        menuOverlay.classList.add('hidden');
-        const lockPromise = renderer.domElement.requestPointerLock();
-        if (lockPromise !== undefined) {
-            lockPromise.catch(err => {
-                console.warn('Pointer lock error (likely requested too quickly):', err);
-                menuOverlay.classList.remove('hidden');
-            });
-        }
-    }
-
-    document.addEventListener('pointerlockchange', () => {
-        gameState.locked = document.pointerLockElement === renderer.domElement;
-        if (!gameState.locked) {
-            gameState.isMouseDown = false;
-            menuOverlay.classList.remove('hidden');
-        } else {
-            menuOverlay.classList.add('hidden');
-        }
-    });
-
-    // Settings UI Wiring
-    function initSettingsUI() {
-        const sensXInput = document.getElementById('set-sensX');
-        const sensYInput = document.getElementById('set-sensY');
-        const buildMultInput = document.getElementById('set-buildMult');
-        const editMultInput = document.getElementById('set-editMult');
-        const fovInput = document.getElementById('set-fov');
-        const shoulderInput = document.getElementById('set-shoulder');
-        const camDistInput = document.getElementById('set-camDist');
-
-        const confirmRelChk = document.getElementById('set-confirmRelease');
-        const turboChk = document.getElementById('set-turboBuild');
-        const disablePreChk = document.getElementById('set-disablePreEdit');
-        const invertYChk = document.getElementById('set-invertY');
-        const perfModeChk = document.getElementById('set-performanceMode');
-
-        function syncSlidersFromSettings() {
-            sensXInput.value = settings.sensX;
-            document.getElementById('val-sensX').textContent = `${settings.sensX.toFixed(1)}%`;
-
-            sensYInput.value = settings.sensY;
-            document.getElementById('val-sensY').textContent = `${settings.sensY.toFixed(1)}%`;
-
-            buildMultInput.value = settings.buildMult;
-            document.getElementById('val-buildMult').textContent = `${settings.buildMult.toFixed(2)}x`;
-
-            editMultInput.value = settings.editMult;
-            document.getElementById('val-editMult').textContent = `${settings.editMult.toFixed(2)}x`;
-
-            fovInput.value = settings.fov;
-            document.getElementById('val-fov').textContent = `${settings.fov}°`;
-            camera.fov = settings.fov;
-            camera.updateProjectionMatrix();
-
-            shoulderInput.value = settings.shoulderOffset;
-            document.getElementById('val-shoulder').textContent = `${settings.shoulderOffset.toFixed(2)}m`;
-
-            camDistInput.value = settings.camDistance;
-            document.getElementById('val-camDist').textContent = `${settings.camDistance.toFixed(1)}m`;
-
-            confirmRelChk.checked = settings.confirmOnRelease;
-            turboChk.checked = settings.turboBuild;
-            disablePreChk.checked = settings.disablePreEdits;
-            invertYChk.checked = settings.invertY;
-            
-            perfModeChk.checked = settings.performanceMode;
-            applyPerformanceMode(settings.performanceMode);
-        }
-
-        syncSlidersFromSettings();
-
-        sensXInput.addEventListener('input', e => {
-            settings.sensX = parseFloat(e.target.value);
-            document.getElementById('val-sensX').textContent = `${settings.sensX.toFixed(1)}%`;
-            saveSettings();
-        });
-
-        sensYInput.addEventListener('input', e => {
-            settings.sensY = parseFloat(e.target.value);
-            document.getElementById('val-sensY').textContent = `${settings.sensY.toFixed(1)}%`;
-            saveSettings();
-        });
-
-        buildMultInput.addEventListener('input', e => {
-            settings.buildMult = parseFloat(e.target.value);
-            document.getElementById('val-buildMult').textContent = `${settings.buildMult.toFixed(2)}x`;
-            saveSettings();
-        });
-
-        editMultInput.addEventListener('input', e => {
-            settings.editMult = parseFloat(e.target.value);
-            document.getElementById('val-editMult').textContent = `${settings.editMult.toFixed(2)}x`;
-            saveSettings();
-        });
-
-        fovInput.addEventListener('input', e => {
-            settings.fov = parseInt(e.target.value, 10);
-            document.getElementById('val-fov').textContent = `${settings.fov}°`;
-            camera.fov = settings.fov;
-            camera.updateProjectionMatrix();
-            saveSettings();
-        });
-
-        shoulderInput.addEventListener('input', e => {
-            settings.shoulderOffset = parseFloat(e.target.value);
-            document.getElementById('val-shoulder').textContent = `${settings.shoulderOffset.toFixed(2)}m`;
-            saveSettings();
-        });
-
-        camDistInput.addEventListener('input', e => {
-            settings.camDistance = parseFloat(e.target.value);
-            document.getElementById('val-camDist').textContent = `${settings.camDistance.toFixed(1)}m`;
-            saveSettings();
-        });
-
-        confirmRelChk.addEventListener('change', e => { settings.confirmOnRelease = e.target.checked; saveSettings(); });
-        turboChk.addEventListener('change', e => { settings.turboBuild = e.target.checked; saveSettings(); });
-        disablePreChk.addEventListener('change', e => { settings.disablePreEdits = e.target.checked; saveSettings(); });
-        invertYChk.addEventListener('change', e => { settings.invertY = e.target.checked; saveSettings(); });
-        
-        perfModeChk.addEventListener('change', e => { 
-            settings.performanceMode = e.target.checked; 
-            applyPerformanceMode(settings.performanceMode);
-            saveSettings(); 
-        });
-
-        // Tabs
-        document.querySelectorAll('.tab-btn').forEach(btn => {
-            btn.addEventListener('click', () => {
-                document.querySelectorAll('.tab-btn').forEach(b => {
-                    b.classList.remove('border-sky-400', 'text-sky-400');
-                    b.classList.add('border-transparent', 'text-slate-400');
-                });
-                btn.classList.remove('border-transparent', 'text-slate-400');
-                btn.classList.add('border-sky-400', 'text-sky-400');
-
-                const targetTab = btn.dataset.tab;
-                document.querySelectorAll('.tab-panel').forEach(panel => {
-                    panel.classList.toggle('hidden', panel.id !== `tab-${targetTab}`);
-                });
-            });
-        });
-
-        // Keybind Grid
-        let listeningAction = null;
-        const keybindGrid = document.getElementById('keybind-grid');
-
-        function renderKeybindGrid() {
-            keybindGrid.innerHTML = '';
-            Object.keys(ACTION_LABELS).forEach(action => {
-                const row = document.createElement('div');
-                row.className = 'flex items-center justify-between bg-slate-800/60 px-4 py-2.5 rounded-xl border border-slate-700/50';
-
-                const label = document.createElement('span');
-                label.className = 'text-xs sm:text-sm font-semibold text-slate-200';
-                label.textContent = ACTION_LABELS[action];
-
-                const btn = document.createElement('button');
-                btn.className = 'min-w-[92px] px-3 py-1.5 rounded-lg text-xs font-black tracking-wider transition cursor-pointer ' +
-                    (listeningAction === action
-                        ? 'bg-amber-400 text-slate-950 animate-pulse'
-                        : 'bg-slate-900 hover:bg-slate-700 text-sky-400 border border-slate-600');
-                btn.textContent = listeningAction === action ? 'PRESS KEY...' : formatKeyCode(settings.binds[action]);
-
-                btn.addEventListener('click', e => {
-                    e.stopPropagation();
-                    listeningAction = action;
-                    renderKeybindGrid();
-                });
-
-                row.appendChild(label);
-                row.appendChild(btn);
-                keybindGrid.appendChild(row);
-            });
-        }
-
-        renderKeybindGrid();
-        updateBindLabels();
-
-        window.addEventListener('keydown', e => {
-            if (!listeningAction) return;
-            e.preventDefault();
-            e.stopPropagation();
-            if (e.code !== 'Escape') {
-                settings.binds[listeningAction] = e.code;
-                saveSettings();
-            }
-            listeningAction = null;
-            renderKeybindGrid();
-        }, true);
-
-        window.addEventListener('mousedown', e => {
-            if (!listeningAction) return;
-            if (e.button === 0) return; // Keep LMB for clicking UI buttons
-            e.preventDefault();
-            e.stopPropagation();
-            settings.binds[listeningAction] = `Mouse${e.button}`;
-            saveSettings();
-            listeningAction = null;
-            renderKeybindGrid();
-        }, true);
-
-        document.getElementById('btn-reset-binds').addEventListener('click', () => {
-            settings.binds = { ...DEFAULT_SETTINGS.binds };
-            saveSettings();
-            renderKeybindGrid();
-        });
-
-        document.getElementById('btn-play').addEventListener('click', lockPointerAndPlay);
-        document.getElementById('btn-open-settings').addEventListener('click', openMenu);
-        document.getElementById('btn-clear-hud').addEventListener('click', () => clearAllBuilds(false));
-        document.getElementById('btn-clear-menu').addEventListener('click', () => clearAllBuilds(false));
-
-        // Multiplayer UI Controls
-        document.getElementById('btn-copy-room-hud').addEventListener('click', () => copyTextToClipboard(mpState.roomCode));
-        document.getElementById('btn-copy-room-menu').addEventListener('click', () => copyTextToClipboard(mpState.roomCode));
-
-        document.getElementById('btn-create-private-room').addEventListener('click', () => {
-            const newCode = generatePrivateRoomCode();
-            subscribeToRoom(newCode);
-            showToast(`Created Private Room: ${newCode}`);
-        });
-
-        document.getElementById('btn-join-room').addEventListener('click', () => {
-            const input = document.getElementById('mp-join-input');
-            const code = sanitizeRoomCode(input.value);
-            input.value = code;
-            subscribeToRoom(code);
-            showToast(`Joined Room: ${code}`);
-        });
-
-        const nameInput = document.getElementById('mp-name-input');
-        nameInput.value = mpState.playerName;
-        nameInput.addEventListener('input', e => {
-            mpState.playerName = e.target.value.trim() || 'Builder';
-            updateMultiplayerHud();
-            broadcastLocalPlayerState(true);
-        });
-
-        const colorPicker = document.getElementById('mp-color-picker');
-        AVATAR_COLORS.forEach(c => {
-            const swatch = document.createElement('button');
-            swatch.type = 'button';
-            swatch.title = c.name;
-            swatch.className = 'w-6 h-6 rounded-full border-2 transition transform hover:scale-110 cursor-pointer ' +
-                (c.hex === mpState.accentColor ? 'border-white scale-110' : 'border-slate-700');
-            swatch.style.backgroundColor = c.hex;
-            swatch.addEventListener('click', () => {
-                mpState.accentColor = c.hex;
-                player.setAccentColor(c.hex);
-                colorPicker.querySelectorAll('button').forEach(b => b.className = 'w-6 h-6 rounded-full border-2 border-slate-700 transition transform hover:scale-110 cursor-pointer');
-                swatch.className = 'w-6 h-6 rounded-full border-2 border-white scale-110 transition transform hover:scale-110 cursor-pointer';
-                updateMultiplayerHud();
-                broadcastLocalPlayerState(true);
-            });
-            colorPicker.appendChild(swatch);
-        });
-    }
-
-    initSettingsUI();
-    initMultiplayer();
-
-    // =========================================================================
-    // 9. INPUT HANDLING (MOUSE LOOK, KEYBINDS & TURBO BUILDING)
-    // =========================================================================
-    window.addEventListener('contextmenu', e => e.preventDefault());
-
-    window.addEventListener('mousemove', e => {
-        if (!gameState.locked) return;
-
-        let mult = 1.0;
-        if (editSession.active) mult = settings.editMult;
-        else if (gameState.mode !== 'combat') mult = settings.buildMult;
-
-        const sensScaleX = (settings.sensX / 100) * 0.022 * mult;
-        const sensScaleY = (settings.sensY / 100) * 0.022 * mult;
-
-        gameState.yaw -= e.movementX * sensScaleX;
-        const yDir = settings.invertY ? 1 : -1;
-        gameState.pitch = THREE.MathUtils.clamp(
-            gameState.pitch + e.movementY * sensScaleY * yDir,
-            -Math.PI * 0.45,
-            Math.PI * 0.45
-        );
-
-        if (editSession.active && editSession.isDragging) {
-            const idx = getHoveredEditTileIndex();
-            if (idx !== -1 && editSession.tempTiles[idx] !== editSession.dragTargetState) {
-                editSession.tempTiles[idx] = editSession.dragTargetState;
-                updateEditGridVisuals();
-            }
-        }
-    });
-
-    function triggerActionByCode(code) {
-        if (code === settings.binds.combat) {
-            switchMode('combat');
-        } else if (code === settings.binds.wall) {
-            switchMode('wall');
-        } else if (code === settings.binds.floor) {
-            switchMode('floor');
-        } else if (code === settings.binds.ramp) {
-            switchMode('ramp');
-        } else if (code === settings.binds.cone) {
-            switchMode('cone');
-        } else if (code === settings.binds.edit) {
-            if (editSession.active) {
-                confirmEdit();
-            } else {
-                enterEditMode();
-            }
-        } else if (code === settings.binds.resetEdit && editSession.active) {
-            resetCurrentEdit();
-        } else if (code === settings.binds.clearBuilds) {
-            clearAllBuilds();
-        } else if (code === settings.binds.jump && playerState.isGrounded) {
-            playerState.velY = JUMP_VEL;
-            playerState.isGrounded = false;
-        }
-    }
-
-    window.addEventListener('keydown', e => {
-        if (e.code === 'Tab') {
-            e.preventDefault();
-            if (gameState.locked) openMenu();
-            else lockPointerAndPlay();
-            return;
-        }
-
-        if (!gameState.locked) return;
-        gameState.keysPressed.add(e.code);
-
-        if (!e.repeat) {
-            triggerActionByCode(e.code);
-        }
-    });
-
-    window.addEventListener('keyup', e => {
-        gameState.keysPressed.delete(e.code);
-    });
-
-    window.addEventListener('mousedown', e => {
-        if (!gameState.locked) return;
-
-        if (e.button === 0) {
-            gameState.isMouseDown = true;
-
-            if (editSession.active) {
-                const idx = getHoveredEditTileIndex();
-                if (idx !== -1) {
-                    editSession.isDragging = true;
-                    editSession.dragTargetState = !editSession.tempTiles[idx];
-                    editSession.tempTiles[idx] = editSession.dragTargetState;
-                    updateEditGridVisuals();
-                }
-            } else if (gameState.mode !== 'combat') {
-                tryPlaceBuild();
-                gameState.lastBuildTime = performance.now();
-            } else {
-                gameState.swingNonce++;
-                swingPickaxe();
-                broadcastLocalPlayerState(true);
-            }
-        } else {
-            triggerActionByCode(`Mouse${e.button}`);
-        }
-    });
-
-    window.addEventListener('mouseup', e => {
-        if (e.button === 0) {
-            gameState.isMouseDown = false;
-            if (editSession.active && editSession.isDragging) {
-                editSession.isDragging = false;
-                if (settings.confirmOnRelease) {
-                    confirmEdit();
-                }
-            }
-        }
-    });
-
-    window.addEventListener('resize', () => {
-        camera.aspect = window.innerWidth / window.innerHeight;
-        camera.updateProjectionMatrix();
-        renderer.setSize(window.innerWidth, window.innerHeight);
-    });
-
-    // =========================================================================
-    // 10. MAIN SIMULATION LOOP
-    // =========================================================================
-    let lastFrameTime = performance.now();
-    let fpsFrames = 0;
-    let fpsLastCheck = performance.now();
 
     function animate() {
         requestAnimationFrame(animate);
